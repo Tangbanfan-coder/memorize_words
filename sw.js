@@ -1,6 +1,6 @@
 // Service Worker：预缓存核心应用壳与初始词库，懒加载缓存离线兜底大词典，音频与 AI 接口走网络直连
 
-const CACHE_NAME = "memorize-words-shell-v2";
+const CACHE_NAME = "memorize-words-shell-v3";
 const PRECACHE_URLS = [
   "./",
   "./index.html",

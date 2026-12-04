@@ -521,7 +521,6 @@ select {
   padding: 10px 12px calc(92px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
-  gap: 9px;
 }
 
 .word-card {
@@ -530,12 +529,25 @@ select {
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   border: 1px solid var(--border-card);
+  margin-bottom: 9px;
   display: flex;
   overflow: hidden;
   transition:
     box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1),
     background-color 0.22s ease;
   animation: cardEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.word-card.is-collapsing {
+  pointer-events: none;
+  will-change: height, margin-bottom, opacity, transform;
+  transition:
+    height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    margin-bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    border-top-width 0.28s ease,
+    border-bottom-width 0.28s ease,
+    opacity 0.22s ease,
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .word-card.is-expanded {

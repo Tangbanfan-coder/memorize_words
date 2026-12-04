@@ -839,6 +839,49 @@ function renderStudyView() {
   });
 }
 
+function animateRemoveCardFromList(cardEl, wordId) {
+  if (!cardEl || cardEl.dataset.removing === "1") return;
+  cardEl.dataset.removing = "1";
+
+  // 停留 160ms 让用户看清左侧绿条/红条点亮反馈，随后平滑向右消融并收拢高度
+  setTimeout(() => {
+    if (!cardEl.isConnected) return;
+    const startHeight = cardEl.getBoundingClientRect().height;
+    cardEl.style.animation = "none";
+    cardEl.style.height = `${startHeight}px`;
+    void cardEl.offsetHeight; // 锁定起始高度帧
+
+    cardEl.classList.add("is-collapsing");
+    requestAnimationFrame(() => {
+      cardEl.style.height = "0px";
+      cardEl.style.marginBottom = "0px";
+      cardEl.style.borderTopWidth = "0px";
+      cardEl.style.borderBottomWidth = "0px";
+      cardEl.style.opacity = "0";
+      cardEl.style.transform = "translateX(22px) scale(0.96)";
+    });
+
+    setTimeout(() => {
+      state.cnRevealedSet.delete(wordId);
+      state.enRevealedSet.delete(wordId);
+      state.expandedSet.delete(wordId);
+      cardEl.remove();
+
+      const listEl = document.getElementById("wordListMount");
+      if (!listEl) return;
+      const remainingCards = listEl.querySelectorAll(".word-card");
+      if (remainingCards.length === 0) {
+        renderStudyView();
+        return;
+      }
+      remainingCards.forEach((el, idx) => {
+        const strip = el.querySelector(".status-strip");
+        if (strip) strip.textContent = String(idx + 1);
+      });
+    }, 290);
+  }, 160);
+}
+
 async function handleCardClick(e) {
   const actionEl = e.target.closest("[data-action]");
   if (!actionEl) return;
@@ -892,12 +935,12 @@ async function handleCardClick(e) {
   }
 
   if (action === "set-status") {
+    if (cardEl.dataset.removing === "1") return;
     const targetVal = actionEl.dataset.statusVal;
     const nextStatus = item.status === targetVal ? "unmarked" : targetVal;
     item.status = nextStatus;
     cardEl.dataset.status = nextStatus;
     updateStudyHeaderAndFilterCounts();
-    await updateWordEntry(wordId, { status: nextStatus });
 
     const shouldRemoveFromView =
       (state.filterMode === "todo" && nextStatus === "mastered") ||
@@ -906,24 +949,26 @@ async function handleCardClick(e) {
       (state.studyScope.type === "smart-unmastered" && nextStatus !== "unmastered");
 
     if (shouldRemoveFromView) {
-      setTimeout(() => renderStudyView(), 260);
+      animateRemoveCardFromList(cardEl, wordId);
     }
+    await updateWordEntry(wordId, { status: nextStatus });
     return;
   }
 
   if (action === "toggle-star") {
+    if (cardEl.dataset.removing === "1") return;
     const nextStarred = !item.starred;
     item.starred = nextStarred;
     cardEl.classList.toggle("is-starred", nextStarred);
     updateStudyHeaderAndFilterCounts();
-    await updateWordEntry(wordId, { starred: nextStarred });
 
     if (
       (state.filterMode === "starred" && !nextStarred) ||
       (state.studyScope.type === "smart-starred" && !nextStarred)
     ) {
-      setTimeout(() => renderStudyView(), 220);
+      animateRemoveCardFromList(cardEl, wordId);
     }
+    await updateWordEntry(wordId, { starred: nextStarred });
     return;
   }
 
