@@ -23,14 +23,27 @@ test("builtin-words.json matches all 775 raw words in exact order with rich Chin
 
   const cnRegex = /[\u4e00-\u9fff]/;
   let uncommonWordCount = 0;
+  let phraseEquippedCount = 0;
+  let derivativeEquippedCount = 0;
 
   builtin.forEach((entry, idx) => {
     assert.equal(entry.order, idx + 1, `Order mismatch at index ${idx}`);
     assert.equal(entry.word, rawTxt[idx], `Word mismatch at order ${idx + 1}`);
     assert.ok(Array.isArray(entry.meanings) && entry.meanings.length > 0, `Empty meanings for ${entry.word}`);
+    assert.ok(entry.meanings.length <= 4, `Too many front meanings on ${entry.word}: ${entry.meanings.length}`);
 
     for (const m of entry.meanings) {
       assert.ok(cnRegex.test(m.text), `Meaning lacks Chinese characters for ${entry.word}: ${m.text}`);
+      assert.ok(m.text.length <= 26, `Front meaning too verbose on ${entry.word}: ${m.text}`);
+    }
+
+    assert.ok(
+      Array.isArray(entry.examples) && entry.examples.length >= 1,
+      `Missing bilingual examples on ${entry.word}`
+    );
+    for (const ex of entry.examples) {
+      assert.ok(ex.en && ex.en.trim().length > 0, `Empty example EN on ${entry.word}`);
+      assert.ok(ex.cn && cnRegex.test(ex.cn), `Missing Chinese translation in example on ${entry.word}`);
     }
 
     assert.ok(!entry.uk.includes("[") && !entry.uk.includes("/"), `Unclean UK IPA on ${entry.word}: ${entry.uk}`);
@@ -39,13 +52,21 @@ test("builtin-words.json matches all 775 raw words in exact order with rich Chin
     if (entry.meanings.some((m) => m.uncommon)) {
       uncommonWordCount++;
     }
+    if (Array.isArray(entry.phrases) && entry.phrases.length > 0) {
+      phraseEquippedCount++;
+    }
+    if (Array.isArray(entry.derivatives) && entry.derivatives.length > 0) {
+      derivativeEquippedCount++;
+    }
 
     const norm = normalizeWordEntry(entry, "builtin-default", idx + 1);
     assert.ok(!norm.audioQuery.includes("..."), `Ellipsis remained in audioQuery for ${entry.word}`);
     assert.ok(!/\boneself\b/i.test(norm.audioQuery), `oneself remained in audioQuery for ${entry.word}`);
   });
 
-  assert.ok(uncommonWordCount >= 60, `Expected >= 60 words with uncommon sense tags, got ${uncommonWordCount}`);
+  assert.ok(uncommonWordCount >= 120, `Expected >= 120 words with uncommon sense tags, got ${uncommonWordCount}`);
+  assert.ok(phraseEquippedCount >= 400, `Expected >= 400 words with common phrases, got ${phraseEquippedCount}`);
+  assert.ok(derivativeEquippedCount >= 400, `Expected >= 400 words with derivatives, got ${derivativeEquippedCount}`);
 
   const groups = sliceIntoGroups(builtin, GROUP_SIZE);
   assert.equal(groups.length, 13);

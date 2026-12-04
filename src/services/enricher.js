@@ -1,8 +1,13 @@
 // 自定义生词导入双层补全服务：
-// Tier 1: 本地离线高频词典毫秒级查词（含基础词形还原兜底）
-// Tier 2: 可选用户自配 OpenAI 兼容接口精编（自动补全熟词僻义、短语与双语例句，失败平滑降级至 Tier 1）
+// Tier 1: 本地离线高频词典毫秒级查词（含基础词形还原兜底与正面/详情释义自动分层）
+// Tier 2: 可选用户自配 OpenAI 兼容接口精编（自动补全精简核心义、考试常见熟词僻义、延伸释义、派生词族、常见词组与双语例句）
 
-import { cleanPhonetic, normalizeAudioQuery, parsePosLine } from "../core/models.js";
+import {
+  cleanPhonetic,
+  normalizeAudioQuery,
+  parsePosLine,
+  splitConciseAndExtraMeanings
+} from "../core/models.js";
 
 let cachedOfflineDict = null;
 
@@ -85,8 +90,13 @@ export function lookupInOfflineDict(item, dict = {}) {
   const us = cleanPhonetic(hit?.a || hit?.u || "");
 
   let meanings = item.customMeanings || null;
+  let extraMeanings = [];
+
   if (!meanings && hit && Array.isArray(hit.t) && hit.t.length > 0) {
-    meanings = hit.t.map((line) => parsePosLine(line)).filter(Boolean);
+    const rawParsed = hit.t.map((line) => parsePosLine(line)).filter(Boolean);
+    const split = splitConciseAndExtraMeanings(rawParsed);
+    meanings = split.meanings;
+    extraMeanings = split.extraMeanings;
   }
 
   const isPhrase = word.includes(" ");
@@ -106,6 +116,9 @@ export function lookupInOfflineDict(item, dict = {}) {
     us: matchedStem ? "" : us,
     audioQuery: normalizeAudioQuery(word),
     meanings,
+    extraMeanings,
+    derivatives: [],
+    phrases: [],
     note: matchedStem ? `离线词库自动关联词根「${matchedStem}」释义` : "",
     examples: [],
     matchedOffline: Boolean(hit) || Boolean(item.customMeanings)
@@ -149,11 +162,20 @@ async function enrichBatchWithAI(batchItems, aiConfig, fetchImpl = fetch) {
   );
 
   const systemPrompt = [
-    "你是一名专业英语词典编纂助手。请将输入的英文单词或短语列表精编为 JSON 数组返回。",
-    "要求：",
-    "1. 数组顺序与输入完全一致，元素包含字段：word, uk (英式国际音标,不含括号), us (美式国际音标,不含括号), audioQuery (仅含...或oneself时填自然可读短语,否则可省略), meanings ([{pos, text, uncommon}]), note (1句高频搭配或僻义辨析), examples ([{en, cn}] 1句地道短例句)。",
-    "2. 若某词存在考研/雅思/外刊常见熟词僻义（如 yield, fine, board, draw, spot, project, shed 等），必须在 meanings 中涵盖并在该僻义项设 uncommon: true。",
-    "3. 仅输出纯 JSON 数组，不要输出任何额外解释文字。"
+    "你是一名面向考研、雅思、托福与外刊阅读的专业英语词典编纂专家。请将输入的英文单词或短语列表精编为 JSON 数组返回。",
+    "严格遵守以下字段规范（数组顺序必须与输入一致）：",
+    "1. word: 原输入单词或短语。",
+    "2. uk / us: 英式/美式国际音标（纯音标字符，不含 [] 或 //）。",
+    "3. audioQuery: 仅当短语含 ... / oneself / sb. / sth. 时填自然可读英文短语，否则省略。",
+    "4. meanings: 正面卡片遮罩核对用的【极简核心义 + 必考熟词僻义】数组 [{pos, text, uncommon}]。",
+    "   - 必须短促精炼（每项 <= 15 字，总计 1~3 项），供用户揭开遮罩 1 秒内扫读确认，禁止堆砌冗长词典解释句！",
+    "   - 若存在考研/雅思/外刊高频熟词僻义（如 yield 产出/屈服、fine 罚金/纤细的、board 董事会/食宿、address 解决处理、account 解释说明、spot 认出、project 预测投射等），必须单独列出或包含该僻义并设 uncommon: true。",
+    "5. extraMeanings: 详情抽屉展示的【延伸与补充释义】数组 [{pos, text}]，收录次常见义项、引申义或细分用法（0~3 项，无则 []）。",
+    "6. derivatives: 详情抽屉展示的【其余词性派生词】数组 [{word, pos, cn}]，列出该词高频同根名/动/形/副词形式及简明中文释义（1~4 项；若输入本身为多词短语或无常见派生词则填 []）。",
+    "7. phrases: 详情抽屉展示的【常见词组与固定搭配】数组 [{phrase, cn}]，列出真题与外刊高频搭配及中文释义（如 account -> account for: 占…比例；解释说明，1~4 项；若输入本身已是短语或无固定搭配则填 []）。",
+    "8. note: 1 句精炼记忆点拨（词根拆解、易混辨析或僻义用法提示，无则空串）。",
+    "9. examples: 【地道双语例句】数组 [{en, cn}]（1~2 句，英文短句必须附带准确自然的中文翻译 cn，禁止漏掉中文翻译；若有僻义或重点搭配优先在例句中体现）。",
+    "仅输出纯 JSON 数组，不要输出任何额外说明文字。"
   ].join("\n");
 
   const res = await fetchImpl(endpoint, {
@@ -207,7 +229,7 @@ export async function enrichImportedWords(
     return { entries: results, aiWarning: "" };
   }
 
-  const BATCH_SIZE = 20;
+  const BATCH_SIZE = 10;
   let aiWarning = "";
 
   for (let start = 0; start < total; start += BATCH_SIZE) {
@@ -233,8 +255,13 @@ export async function enrichImportedWords(
             us: cleanPhonetic(aiHit.us || results[idx].us),
             audioQuery: normalizeAudioQuery(origWord, aiHit.audioQuery),
             meanings: slice[offset].customMeanings || aiHit.meanings,
+            extraMeanings: Array.isArray(aiHit.extraMeanings) ? aiHit.extraMeanings : [],
+            derivatives: Array.isArray(aiHit.derivatives) ? aiHit.derivatives : [],
+            phrases: Array.isArray(aiHit.phrases) ? aiHit.phrases : [],
             note: String(aiHit.note || results[idx].note || "").trim(),
-            examples: Array.isArray(aiHit.examples) ? aiHit.examples : []
+            examples: Array.isArray(aiHit.examples)
+              ? aiHit.examples.filter((ex) => ex && ex.en && ex.cn)
+              : []
           };
         }
       }
@@ -245,4 +272,30 @@ export async function enrichImportedWords(
 
   onProgress({ completed: total, total, mode: "ai" });
   return { entries: results, aiWarning };
+}
+
+/**
+ * 针对单个已有词条调用 AI 深度精编刷新
+ */
+export async function enrichSingleWordWithAI(word, aiConfig, fetchImpl = fetch) {
+  const aiEntries = await enrichBatchWithAI([{ word }], aiConfig, fetchImpl);
+  const aiHit =
+    aiEntries.find((x) => x && String(x.word || "").trim().toLowerCase() === word.toLowerCase()) ||
+    aiEntries[0];
+
+  if (!aiHit || !Array.isArray(aiHit.meanings) || aiHit.meanings.length === 0) {
+    throw new Error("AI 未返回有效的词条释义结构");
+  }
+
+  return {
+    uk: cleanPhonetic(aiHit.uk || ""),
+    us: cleanPhonetic(aiHit.us || ""),
+    audioQuery: normalizeAudioQuery(word, aiHit.audioQuery),
+    meanings: aiHit.meanings,
+    extraMeanings: Array.isArray(aiHit.extraMeanings) ? aiHit.extraMeanings : [],
+    derivatives: Array.isArray(aiHit.derivatives) ? aiHit.derivatives : [],
+    phrases: Array.isArray(aiHit.phrases) ? aiHit.phrases : [],
+    note: String(aiHit.note || "").trim(),
+    examples: Array.isArray(aiHit.examples) ? aiHit.examples.filter((ex) => ex && ex.en && ex.cn) : []
+  };
 }

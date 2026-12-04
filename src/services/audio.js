@@ -1,4 +1,4 @@
-// 真人词典双发音与例句朗读服务（有道词典 HTTPS 音频流 + Web Speech API 离线兜底）
+// 真人词典双发音点读服务（有道词典 HTTPS 音频流 + Web Speech API 离线兜底）
 
 import { normalizeAudioQuery } from "../core/models.js";
 
@@ -111,22 +111,4 @@ export function playWordAudio(entry, accentType = 2) {
   if (playPromise && typeof playPromise.catch === "function") {
     playPromise.catch(triggerFallback);
   }
-}
-
-/**
- * 播放例句朗读
- */
-export function playSentenceAudio(sentence, accentType = 2) {
-  const clean = String(sentence || "").trim();
-  if (!clean) return;
-  stopAudio();
-
-  const type = accentType === 1 ? 1 : 2;
-  if (typeof Audio === "undefined") return;
-
-  const url = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(clean)}&type=${type}`;
-  const audio = new Audio(url);
-  activeAudio = audio;
-  audio.onerror = () => speakWithWebSpeech(clean, type, () => {});
-  audio.play().catch(() => speakWithWebSpeech(clean, type, () => {}));
 }

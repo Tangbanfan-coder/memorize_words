@@ -4,17 +4,20 @@ import {
   GROUP_SIZE,
   normalizeAudioQuery,
   normalizeWordEntry,
+  splitConciseAndExtraMeanings,
   sliceIntoGroups,
   filterAndSortWords,
   createShuffledOrderMap,
   parseImportText
 } from "../src/core/models.js";
 import {
+  BUILTIN_BOOK_ID,
   __resetMemoryStoreForTests,
   ensureBuiltinSeeded,
   listBooks,
   getWordsByBook,
   updateWordEntry,
+  batchUpdateWordStatuses,
   appendWordsToBook,
   createBookWithWords,
   exportFullBackup,
@@ -23,7 +26,8 @@ import {
 import {
   lookupInOfflineDict,
   resolveChatCompletionsUrl,
-  enrichImportedWords
+  enrichImportedWords,
+  enrichSingleWordWithAI
 } from "../src/services/enricher.js";
 
 test("normalizeAudioQuery cleans ellipsis, oneself and variant suffixes", () => {
@@ -95,6 +99,25 @@ test("filterAndSortWords keeps stable random order across status updates", () =>
 
   const alpha = filterAndSortWords(words, { filterMode: "unmastered", sortMode: "alpha" });
   assert.deepEqual(alpha.map((w) => w.word), ["beta", "zeta"]);
+
+  // 默认 todo 模式自动隐藏已掌握词，保留未标记与未掌握词
+  const withUnmarked = [
+    ...words,
+    normalizeWordEntry({ id: "4", word: "gamma", order: 4, status: "unmarked" })
+  ];
+  const todoList = filterAndSortWords(withUnmarked, { filterMode: "todo", sortMode: "origin" });
+  assert.deepEqual(todoList.map((w) => w.word), ["zeta", "beta", "gamma"]);
+});
+
+test("splitConciseAndExtraMeanings trims verbose dictionary lines into concise front and detail extra", () => {
+  const verbose = [
+    { pos: "vt.", text: "预感，预见，预料，先于…行动", uncommon: false },
+    { pos: "vi.", text: "过早地提出，过早地考虑（或说、做）一件事，（在口头或用文字）预言，预测", uncommon: false }
+  ];
+  const { meanings, extraMeanings } = splitConciseAndExtraMeanings(verbose);
+  assert.equal(meanings.length, 2);
+  assert.ok(meanings[0].text.length <= 18);
+  assert.ok(extraMeanings.length >= 1);
 });
 
 test("db persistence flow: seed, update, append, create book, backup & restore", async () => {
@@ -158,4 +181,142 @@ test("enricher offline lookup with stem fallback & AI graceful fallback", async 
   );
   assert.equal(fallbackRes.entries[0].meanings[0].text, "产出；屈服");
   assert.ok(fallbackRes.aiWarning.length > 0);
+});
+
+test("hot upgrade preserves progress, user edits, appended words while refreshing builtin lexicon & batch quiz status", async () => {
+  __resetMemoryStoreForTests();
+
+  // 模拟旧版 v1 备份数据导入本地存储
+  await importFullBackup({
+    books: [{ id: BUILTIN_BOOK_ID, name: "核心生词本", isBuiltin: true, contentVersion: 1 }],
+    words: [
+      {
+        id: `${BUILTIN_BOOK_ID}:1`,
+        bookId: BUILTIN_BOOK_ID,
+        order: 1,
+        word: "account",
+        status: "mastered",
+        starred: true,
+        meanings: [{ pos: "n.", text: "旧版冗长释义" }]
+      },
+      {
+        id: `${BUILTIN_BOOK_ID}:2`,
+        bookId: BUILTIN_BOOK_ID,
+        order: 2,
+        word: "anticipate",
+        status: "unmastered",
+        userEdited: true,
+        meanings: [{ pos: "v.", text: "我手动精简的专属释义" }],
+        note: "我的专属笔记"
+      },
+      {
+        id: `${BUILTIN_BOOK_ID}:custom_99`,
+        bookId: BUILTIN_BOOK_ID,
+        order: 3,
+        word: "custom-added",
+        status: "unmarked",
+        meanings: [{ pos: "n.", text: "用户自己追加的词" }]
+      }
+    ]
+  });
+
+  // 触发 v2 热升级合并
+  await ensureBuiltinSeeded(async () => [
+    {
+      order: 1,
+      word: "account",
+      uk: "əˈkaʊnt",
+      us: "əˈkaʊnt",
+      meanings: [{ pos: "n./v.", text: "账户；解释，说明", uncommon: true }],
+      extraMeanings: [{ pos: "n.", text: "叙述，报道；理由" }],
+      derivatives: [{ word: "accountable", pos: "adj.", cn: "负有责任的" }],
+      phrases: [{ phrase: "account for", cn: "占（一定比例）；解释原因" }],
+      examples: [{ en: "Exports account for 40% of revenue.", cn: "出口占收入的40%。" }]
+    },
+    {
+      order: 2,
+      word: "anticipate",
+      uk: "ænˈtɪsɪpeɪt",
+      us: "ænˈtɪsɪpeɪt",
+      meanings: [{ pos: "v.", text: "预料，预期；期盼" }],
+      phrases: [{ phrase: "anticipate doing sth.", cn: "预期做某事" }],
+      examples: [{ en: "We anticipate strong growth.", cn: "我们预期会有强劲增长。" }]
+    }
+  ]);
+
+  const upgraded = await getWordsByBook(BUILTIN_BOOK_ID);
+  assert.equal(upgraded.length, 3);
+
+  // 第 1 词：掌握与收藏进度保留，内容升级为新版精编
+  assert.equal(upgraded[0].status, "mastered");
+  assert.equal(upgraded[0].starred, true);
+  assert.equal(upgraded[0].phrases[0].phrase, "account for");
+  assert.equal(upgraded[0].derivatives[0].word, "accountable");
+  assert.equal(upgraded[0].extraMeanings.length, 1);
+
+  // 第 2 词：userEdited 保护用户手写核心释义与笔记，同时补齐新增词组与双语例句
+  assert.equal(upgraded[1].meanings[0].text, "我手动精简的专属释义");
+  assert.equal(upgraded[1].note, "我的专属笔记");
+  assert.equal(upgraded[1].phrases[0].phrase, "anticipate doing sth.");
+
+  // 第 3 词：用户追加词完好无损
+  assert.equal(upgraded[2].word, "custom-added");
+
+  // 批量整组自测状态更新：点亮归入 mastered，未点亮归入 unmastered
+  const updatedCount = await batchUpdateWordStatuses([
+    { id: upgraded[0].id, status: "unmastered" },
+    { id: upgraded[2].id, status: "mastered" }
+  ]);
+  assert.equal(updatedCount, 2);
+  const afterQuiz = await getWordsByBook(BUILTIN_BOOK_ID);
+  assert.equal(afterQuiz[0].status, "unmastered");
+  assert.equal(afterQuiz[2].status, "mastered");
+});
+
+test("AI enrichment parses uncommon meanings, extraMeanings, phrases, derivatives and bilingual examples", async () => {
+  const mockAiPayload = [
+    {
+      word: "account",
+      uk: "əˈkaʊnt",
+      us: "əˈkaʊnt",
+      meanings: [
+        { pos: "n.", text: "账户；账目", uncommon: false },
+        { pos: "v./n.", text: "解释，说明；重要性", uncommon: true }
+      ],
+      extraMeanings: [{ pos: "n.", text: "描述，报道" }],
+      derivatives: [{ word: "accountable", pos: "adj.", cn: "负有责任的；可解释的" }],
+      phrases: [
+        { phrase: "account for", cn: "占（一定比例）；解释说明" },
+        { phrase: "take ... into account", cn: "把…考虑在内" }
+      ],
+      note: "外刊常考 account for 两个核心义项。",
+      examples: [{ en: "Renewables account for half of power generation.", cn: "可再生能源占发电量的一半。" }]
+    }
+  ];
+
+  const fakeFetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      choices: [{ message: { content: "```json\n" + JSON.stringify(mockAiPayload) + "\n```" } }]
+    })
+  });
+
+  const aiCfg = { baseUrl: "https://api.example.com/v1", apiKey: "sk-test", model: "gpt-4o-mini" };
+  const batchRes = await enrichImportedWords([{ word: "account" }], {
+    useAi: true,
+    aiConfig: aiCfg,
+    offlineDict: {},
+    fetchImpl: fakeFetch
+  });
+
+  const entry = batchRes.entries[0];
+  assert.equal(entry.meanings[1].uncommon, true);
+  assert.equal(entry.extraMeanings.length, 1);
+  assert.equal(entry.derivatives[0].word, "accountable");
+  assert.equal(entry.phrases.length, 2);
+  assert.equal(entry.examples[0].cn, "可再生能源占发电量的一半。");
+
+  const singlePatch = await enrichSingleWordWithAI("account", aiCfg, fakeFetch);
+  assert.equal(singlePatch.phrases[0].phrase, "account for");
 });

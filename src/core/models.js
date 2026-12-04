@@ -2,6 +2,7 @@
 
 export const GROUP_SIZE = 60;
 export const VALID_STATUSES = new Set(["unmarked", "unmastered", "mastered"]);
+export const VALID_FILTERS = new Set(["todo", "all", "unmastered", "mastered", "starred"]);
 
 const POS_PREFIX_RE = /^([a-zA-Z]{1,6}\.(?:\/[a-zA-Z]{1,6}\.)?)\s*(.+)$/;
 const POS_SUFFIX_RE = /^(.+?)\s*[（(]([a-zA-Z]{1,6}\.)[)）]$/;
@@ -86,6 +87,43 @@ export function normalizeWordEntry(raw, bookId = "builtin-default", fallbackOrde
     meanings = [{ pos: isPhrase ? "phr." : "", text: "（待补充释义，可点击详细释义编辑）", uncommon: false }];
   }
 
+  const extraMeanings = Array.isArray(raw?.extraMeanings)
+    ? raw.extraMeanings
+        .map((m) => {
+          if (typeof m === "string") {
+            const parsed = parsePosLine(m);
+            return parsed ? { pos: parsed.pos, text: parsed.text } : null;
+          }
+          if (m && typeof m === "object" && String(m.text || "").trim()) {
+            return {
+              pos: String(m.pos || "").trim(),
+              text: String(m.text || "").trim()
+            };
+          }
+          return null;
+        })
+        .filter(Boolean)
+    : [];
+
+  const derivatives = Array.isArray(raw?.derivatives)
+    ? raw.derivatives
+        .map((d) => ({
+          word: String(d?.word || "").trim(),
+          pos: String(d?.pos || "").trim(),
+          cn: String(d?.cn || d?.text || "").trim()
+        }))
+        .filter((d) => d.word.length > 0 && d.cn.length > 0)
+    : [];
+
+  const phrases = Array.isArray(raw?.phrases)
+    ? raw.phrases
+        .map((p) => ({
+          phrase: String(p?.phrase || p?.en || "").trim(),
+          cn: String(p?.cn || p?.text || "").trim()
+        }))
+        .filter((p) => p.phrase.length > 0 && p.cn.length > 0)
+    : [];
+
   const examples = Array.isArray(raw?.examples)
     ? raw.examples
         .map((ex) => ({
@@ -105,10 +143,83 @@ export function normalizeWordEntry(raw, bookId = "builtin-default", fallbackOrde
     audioQuery: normalizeAudioQuery(word, raw?.audioQuery),
     status,
     starred: Boolean(raw?.starred),
+    userEdited: Boolean(raw?.userEdited),
     meanings,
+    extraMeanings,
+    derivatives,
+    phrases,
     note: String(raw?.note || "").trim(),
     examples
   };
+}
+
+/**
+ * 按括号外分号/逗号切分原始词典义项，将精简核心义留在正面，冗长延伸义归入详情页
+ */
+export function splitConciseAndExtraMeanings(rawMeanings) {
+  if (!Array.isArray(rawMeanings) || rawMeanings.length === 0) {
+    return { meanings: [], extraMeanings: [] };
+  }
+
+  const splitOutsideParens = (str) => {
+    const parts = [];
+    let buf = "";
+    let depth = 0;
+    for (const ch of String(str || "")) {
+      if (ch === "(" || ch === "（" || ch === "[") depth++;
+      else if ((ch === ")" || ch === "）" || ch === "]") && depth > 0) depth--;
+
+      if (depth === 0 && (ch === "；" || ch === ";" || ch === "，" || ch === ",")) {
+        if (buf.trim()) parts.push(buf.trim());
+        buf = "";
+      } else {
+        buf += ch;
+      }
+    }
+    if (buf.trim()) parts.push(buf.trim());
+    return parts;
+  };
+
+  const concise = [];
+  const extra = [];
+
+  rawMeanings.slice(0, 3).forEach((m, idx) => {
+    const pos = String(m?.pos || "").trim();
+    const uncommon = Boolean(m?.uncommon);
+    const segments = splitOutsideParens(m?.text || "");
+    if (segments.length === 0) return;
+
+    const head = [];
+    const tail = [];
+    let charCount = 0;
+
+    for (const seg of segments) {
+      const limit = idx === 0 ? 18 : 14;
+      if (head.length === 0 || (head.length < 3 && seg.length <= 9 && charCount + seg.length <= limit)) {
+        head.push(seg);
+        charCount += seg.length;
+      } else {
+        tail.push(seg);
+      }
+    }
+
+    if (concise.length < 2 || uncommon) {
+      concise.push({ pos, text: head.join("；"), uncommon });
+      if (tail.length > 0) {
+        extra.push({ pos, text: tail.join("；") });
+      }
+    } else {
+      extra.push({ pos, text: segments.join("；") });
+    }
+  });
+
+  for (const rest of rawMeanings.slice(3)) {
+    if (rest?.text) {
+      extra.push({ pos: String(rest.pos || "").trim(), text: String(rest.text).trim() });
+    }
+  }
+
+  return { meanings: concise, extraMeanings: extra };
 }
 
 /**
@@ -129,6 +240,7 @@ export function computeStats(words) {
 
   return {
     total: words.length,
+    todo: unmastered + unmarked,
     mastered,
     unmastered,
     unmarked,
@@ -177,10 +289,12 @@ export function createShuffledOrderMap(words, rng = Math.random) {
 /**
  * 对当前视图词条执行筛选与排序（不修改输入数组）
  */
-export function filterAndSortWords(words, { filterMode = "all", sortMode = "origin", randomRankMap = null } = {}) {
+export function filterAndSortWords(words, { filterMode = "todo", sortMode = "origin", randomRankMap = null } = {}) {
   let result = words;
 
-  if (filterMode === "unmastered") {
+  if (filterMode === "todo") {
+    result = words.filter((w) => w.status !== "mastered");
+  } else if (filterMode === "unmastered") {
     result = words.filter((w) => w.status === "unmastered");
   } else if (filterMode === "mastered") {
     result = words.filter((w) => w.status === "mastered");

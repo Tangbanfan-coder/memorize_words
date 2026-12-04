@@ -2,6 +2,7 @@
 
 import {
   GROUP_SIZE,
+  VALID_FILTERS,
   computeStats,
   sliceIntoGroups,
   createShuffledOrderMap,
@@ -14,6 +15,7 @@ import {
   listBooks,
   getWordsByBook,
   updateWordEntry,
+  batchUpdateWordStatuses,
   appendWordsToBook,
   createBookWithWords,
   deleteBook,
@@ -22,11 +24,10 @@ import {
 } from "../core/db.js";
 import {
   playWordAudio,
-  playSentenceAudio,
   subscribeAudioState,
   stopAudio
 } from "../services/audio.js";
-import { enrichImportedWords } from "../services/enricher.js";
+import { enrichImportedWords, enrichSingleWordWithAI } from "../services/enricher.js";
 
 const PREF_STORAGE_KEY = "memorize_words_prefs_v1";
 const AI_STORAGE_KEY = "memorize_words_ai_v1";
@@ -49,10 +50,17 @@ function loadPreferences() {
       displayMode: ["show-all", "mask-cn", "mask-en"].includes(saved.displayMode)
         ? saved.displayMode
         : "mask-cn",
+      defaultFilterMode: VALID_FILTERS.has(saved.defaultFilterMode) ? saved.defaultFilterMode : "todo",
       lastBookId: saved.lastBookId || ""
     };
   } catch {
-    return { colorMode: "light", defaultAccent: 2, displayMode: "mask-cn", lastBookId: "" };
+    return {
+      colorMode: "light",
+      defaultAccent: 2,
+      displayMode: "mask-cn",
+      defaultFilterMode: "todo",
+      lastBookId: ""
+    };
   }
 }
 
@@ -92,15 +100,18 @@ const state = {
   currentBookId: "",
   bookWords: [],
 
-  // 视图路由：'home' | 'study'
+  // 视图路由：'home' | 'study' | 'quiz'
   view: "home",
   homeScrollTop: 0,
 
   // 当前刷词上下文：type = 'group' | 'smart-unmastered' | 'smart-starred'
   studyScope: { type: "group", groupIndex: 1, title: "Group 1" },
   sortMode: "origin",
-  filterMode: "all",
+  filterMode: "todo",
   randomRankMap: null,
+
+  // 组内纯英点亮自测会话状态
+  quizSession: null,
 
   // 当前卡片局部展开与遮罩揭开集合（仅视图瞬态，不污染持久化数据）
   cnRevealedSet: new Set(),
@@ -112,8 +123,9 @@ const state = {
   importEnrichMode: "offline",
   importing: false,
 
-  // 正在查看详情的词条 ID
-  activeDetailWordId: null
+  // 正在查看详情与单点 AI 精编的词条 ID
+  activeDetailWordId: null,
+  enrichingSingleWordId: null
 };
 
 function getScrollEl() {
@@ -216,33 +228,61 @@ function renderHeader() {
     document.getElementById("openBookSheetBtn")?.addEventListener("click", openBookSheet);
     document.getElementById("openImportSheetBtn")?.addEventListener("click", openImportSheet);
     document.getElementById("homeSettingsBtn")?.addEventListener("click", openSettingsSheet);
-  } else {
+    return;
+  }
+
+  if (state.view === "quiz") {
     const scopeWords = getScopeBaseWords();
-    const stats = computeStats(scopeWords);
+    const total = scopeWords.length;
+    const litCount = state.quizSession ? state.quizSession.masteredIds.size : 0;
     header.innerHTML = `
       <div class="header-row">
-        <button class="icon-btn" id="backToHomeBtn" type="button" title="返回分组">
-          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-        </button>
+        <button class="secondary-btn" id="cancelQuizBtn" type="button" style="padding:6px 10px;">取消</button>
         <div class="header-center">
-          <div class="header-title">${escapeHtml(state.studyScope.title)}</div>
-          <div class="header-sub" id="studyHeaderStats">
-            已掌握 ${stats.mastered} · 未掌握 ${stats.unmastered} · 待测 ${stats.unmarked}
+          <div class="header-title">${escapeHtml(state.studyScope.title)} · 自测</div>
+          <div class="header-sub" id="quizHeaderStats">
+            已点亮 ${litCount} / ${total} · 待攻克 ${total - litCount}
           </div>
         </div>
-        <button class="icon-btn" id="studySettingsBtn" type="button" title="显示与筛选设置">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+        <button class="primary-pill-btn" id="finishQuizTopBtn" type="button" style="background:var(--strip-mastered); box-shadow:none; padding:6px 11px;">
+          结束自测
         </button>
       </div>
     `;
-    document.getElementById("backToHomeBtn")?.addEventListener("click", () => {
-      stopAudio();
-      state.view = "home";
+    document.getElementById("cancelQuizBtn")?.addEventListener("click", () => {
+      state.quizSession = null;
+      state.view = "study";
       renderApp();
-      requestAnimationFrame(() => setScrollTop(state.homeScrollTop));
     });
-    document.getElementById("studySettingsBtn")?.addEventListener("click", openSettingsSheet);
+    document.getElementById("finishQuizTopBtn")?.addEventListener("click", finishGroupQuiz);
+    return;
   }
+
+  const scopeWords = getScopeBaseWords();
+  const stats = computeStats(scopeWords);
+  header.innerHTML = `
+    <div class="header-row">
+      <button class="icon-btn" id="backToHomeBtn" type="button" title="返回分组">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+      <div class="header-center">
+        <div class="header-title">${escapeHtml(state.studyScope.title)}</div>
+        <div class="header-sub" id="studyHeaderStats">
+          待攻克 ${stats.todo} · 已掌握 ${stats.mastered} · 共 ${stats.total}
+        </div>
+      </div>
+      <button class="icon-btn" id="studySettingsBtn" type="button" title="显示与筛选设置">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+      </button>
+    </div>
+  `;
+  document.getElementById("backToHomeBtn")?.addEventListener("click", () => {
+    stopAudio();
+    state.view = "home";
+    renderApp();
+    requestAnimationFrame(() => setScrollTop(state.homeScrollTop));
+  });
+  document.getElementById("studySettingsBtn")?.addEventListener("click", openSettingsSheet);
 }
 
 function updateStudyHeaderAndFilterCounts() {
@@ -250,19 +290,33 @@ function updateStudyHeaderAndFilterCounts() {
   const stats = computeStats(scopeWords);
   const sub = document.getElementById("studyHeaderStats");
   if (sub) {
-    sub.textContent = `已掌握 ${stats.mastered} · 未掌握 ${stats.unmastered} · 待测 ${stats.unmarked}`;
+    sub.textContent = `待攻克 ${stats.todo} · 已掌握 ${stats.mastered} · 共 ${stats.total}`;
   }
 
   const counts = {
-    all: stats.total,
+    todo: stats.todo,
     unmastered: stats.unmastered,
     mastered: stats.mastered,
+    all: stats.total,
     starred: stats.starred
   };
-  const labels = { all: "全部", unmastered: "未掌握", mastered: "已掌握", starred: "已收藏" };
+  const labels = {
+    todo: "待攻克",
+    unmastered: "未掌握",
+    mastered: "已掌握",
+    all: "全部",
+    starred: "已收藏"
+  };
   document.querySelectorAll("#filterModeOpts .opt-pill").forEach((btn) => {
     const key = btn.dataset.filter;
+    if (!labels[key]) return;
     btn.innerHTML = `${labels[key]}<span class="opt-count">${counts[key] ?? 0}</span>`;
+    btn.classList.toggle("active", state.filterMode === key);
+  });
+  document.querySelectorAll("#studyQuickTabs [data-quick-filter]").forEach((btn) => {
+    const key = btn.dataset.quickFilter;
+    if (!labels[key]) return;
+    btn.textContent = `${labels[key]} ${counts[key] ?? 0}`;
     btn.classList.toggle("active", state.filterMode === key);
   });
   document.querySelectorAll("#sortModeOpts .opt-pill").forEach((btn) => {
@@ -408,13 +462,150 @@ function renderHomeView() {
 function enterStudyScope(scope) {
   state.homeScrollTop = getScrollTop();
   state.studyScope = scope;
-  state.filterMode = "all";
+  state.filterMode = scope.type === "group" ? state.prefs.defaultFilterMode || "todo" : "all";
   state.sortMode = "origin";
   state.randomRankMap = null;
+  state.quizSession = null;
   resetStudyTransientMasks();
   state.view = "study";
   renderApp();
   setScrollTop(0);
+}
+
+/* ==================== 组内纯英点亮自测 (GroupQuizView) ==================== */
+function startGroupQuiz() {
+  stopAudio();
+  closeAllSheets();
+  const scopeWords = getScopeBaseWords();
+  if (scopeWords.length === 0) {
+    showToast("当前组暂无单词");
+    return;
+  }
+  const masteredIds = new Set(scopeWords.filter((w) => w.status === "mastered").map((w) => w.id));
+  state.quizSession = { masteredIds };
+  state.view = "quiz";
+  renderApp();
+  setScrollTop(0);
+}
+
+function updateQuizLiveCounts() {
+  const scopeWords = getScopeBaseWords();
+  const total = scopeWords.length;
+  const litCount = state.quizSession ? state.quizSession.masteredIds.size : 0;
+  const todoCount = total - litCount;
+
+  const headerSub = document.getElementById("quizHeaderStats");
+  if (headerSub) {
+    headerSub.textContent = `已点亮 ${litCount} / ${total} · 待攻克 ${todoCount}`;
+  }
+  const bottomBtn = document.getElementById("finishQuizBottomBtn");
+  if (bottomBtn) {
+    bottomBtn.textContent = `✓ 结束自测（已掌握 ${litCount} · 未掌握 ${todoCount}）`;
+  }
+}
+
+function renderQuizView() {
+  const mount = document.getElementById("mainMount");
+  if (!mount) return;
+
+  const scopeWords = getScopeBaseWords();
+  if (!state.quizSession) {
+    state.quizSession = {
+      masteredIds: new Set(scopeWords.filter((w) => w.status === "mastered").map((w) => w.id))
+    };
+  }
+
+  const { masteredIds } = state.quizSession;
+  const total = scopeWords.length;
+  const litCount = masteredIds.size;
+  const todoCount = total - litCount;
+
+  const chipsHtml = scopeWords
+    .map((item, idx) => {
+      const isLit = masteredIds.has(item.id);
+      const spanFull = item.word.length >= 19 || item.word.split(" ").length >= 4;
+      return `
+        <button
+          class="quiz-chip ${isLit ? "is-lit" : ""} ${spanFull ? "span-full" : ""}"
+          data-quiz-id="${escapeHtml(item.id)}"
+          type="button"
+        >
+          <span class="quiz-chip-idx">${idx + 1}</span>
+          <span class="quiz-chip-word">${escapeHtml(item.word)}</span>
+          <span class="quiz-chip-check">✓</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  mount.innerHTML = `
+    <div class="quiz-view">
+      <div class="quiz-banner">
+        <div class="quiz-banner-text">
+          点击认识的单词<strong>点亮归入已掌握</strong>，再次点击可取消点亮；结束时未点亮词统一归入未掌握。
+        </div>
+        <button class="secondary-btn" id="quizClearAllBtn" type="button" style="flex-shrink:0; padding:6px 10px;">
+          全部熄灭
+        </button>
+      </div>
+      <div class="quiz-grid" id="quizGridMount">
+        ${chipsHtml}
+      </div>
+    </div>
+    <div class="quiz-finish-bar">
+      <button class="quiz-finish-btn" id="finishQuizBottomBtn" type="button">
+        ✓ 结束自测（已掌握 ${litCount} · 未掌握 ${todoCount}）
+      </button>
+    </div>
+  `;
+
+  document.getElementById("quizGridMount")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-quiz-id]");
+    if (!chip || !state.quizSession) return;
+    const wordId = chip.dataset.quizId;
+    const nextLit = !state.quizSession.masteredIds.has(wordId);
+    if (nextLit) state.quizSession.masteredIds.add(wordId);
+    else state.quizSession.masteredIds.delete(wordId);
+    chip.classList.toggle("is-lit", nextLit);
+    updateQuizLiveCounts();
+  });
+
+  document.getElementById("quizClearAllBtn")?.addEventListener("click", () => {
+    if (!state.quizSession) return;
+    state.quizSession.masteredIds.clear();
+    document.querySelectorAll("#quizGridMount .quiz-chip").forEach((el) => el.classList.remove("is-lit"));
+    updateQuizLiveCounts();
+  });
+
+  document.getElementById("finishQuizBottomBtn")?.addEventListener("click", finishGroupQuiz);
+}
+
+async function finishGroupQuiz() {
+  if (!state.quizSession) return;
+  const scopeWords = getScopeBaseWords();
+  const { masteredIds } = state.quizSession;
+
+  let litCount = 0;
+  let unlitCount = 0;
+  const updates = scopeWords.map((w) => {
+    const nextStatus = masteredIds.has(w.id) ? "mastered" : "unmastered";
+    w.status = nextStatus;
+    if (nextStatus === "mastered") litCount++;
+    else unlitCount++;
+    return { id: w.id, status: nextStatus };
+  });
+
+  await batchUpdateWordStatuses(updates);
+
+  state.quizSession = null;
+  state.view = "study";
+  if (state.studyScope.type === "group") {
+    state.filterMode = state.prefs.defaultFilterMode || "todo";
+  }
+  resetStudyTransientMasks();
+  renderApp();
+  setScrollTop(0);
+  showToast(`自测完成：已掌握 ${litCount} 词，${unlitCount} 词归入未掌握`, 2600);
 }
 
 /* ==================== 渲染刷词列表页 (StudyView) ==================== */
@@ -539,6 +730,38 @@ function renderStudyView() {
     })
     .join("");
 
+  let toolbarHtml = "";
+  const stats = computeStats(scopeWords);
+  if (state.studyScope.type === "group") {
+    toolbarHtml = `
+      <div class="study-toolbar">
+        <div class="filter-tabs" id="studyQuickTabs">
+          <button class="filter-tab-btn ${state.filterMode === "todo" ? "active" : ""}" data-quick-filter="todo" type="button">待攻克 ${stats.todo}</button>
+          <button class="filter-tab-btn ${state.filterMode === "mastered" ? "active" : ""}" data-quick-filter="mastered" type="button">已掌握 ${stats.mastered}</button>
+          <button class="filter-tab-btn ${state.filterMode === "all" ? "active" : ""}" data-quick-filter="all" type="button">全部 ${stats.total}</button>
+        </div>
+        <button class="quiz-entry-btn" id="startGroupQuizBtn" type="button">🎯 开始自测</button>
+      </div>
+    `;
+  }
+
+  let emptyHtml = '<div class="empty-state">当前筛选条件下没有匹配的单词 ✨</div>';
+  if (visibleWords.length === 0 && state.filterMode === "todo" && scopeWords.length > 0) {
+    emptyHtml = `
+      <div class="group-done-card">
+        <div style="font-size:28px; margin-bottom:6px;">🎉</div>
+        <div style="font-size:16px; font-weight:700; color:var(--text-primary);">本组 ${scopeWords.length} 词已全部掌握！</div>
+        <div style="font-size:12.5px; color:var(--text-secondary); margin-top:6px; line-height:1.5;">
+          已掌握单词已自动从组内隐藏。想检验记忆或把忘掉的词退回待攻克，可随时自测或查看已掌握列表。
+        </div>
+        <div class="group-done-actions">
+          <button class="quiz-entry-btn" id="emptyStartQuizBtn" type="button">🎯 开始自测复盘</button>
+          <button class="secondary-btn" id="emptyShowMasteredBtn" type="button">👁 查看已掌握 (${stats.mastered})</button>
+        </div>
+      </div>
+    `;
+  }
+
   let pagerHtml = "";
   if (state.studyScope.type === "group") {
     const totalGroups = Math.ceil(state.bookWords.length / GROUP_SIZE);
@@ -554,8 +777,9 @@ function renderStudyView() {
   }
 
   mount.innerHTML = `
+    ${toolbarHtml}
     <div class="word-list" id="wordListMount">
-      ${cardsHtml || '<div class="empty-state">当前筛选条件下没有匹配的单词 ✨</div>'}
+      ${cardsHtml || emptyHtml}
       ${pagerHtml}
     </div>
     <div class="floating-bar">
@@ -564,6 +788,20 @@ function renderStudyView() {
       <button class="float-action" id="quickRemaskBtn" type="button">🙈 全部恢复遮罩</button>
     </div>
   `;
+
+  document.getElementById("studyQuickTabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-quick-filter]");
+    if (!btn) return;
+    state.filterMode = btn.dataset.quickFilter;
+    renderStudyView();
+  });
+
+  document.getElementById("startGroupQuizBtn")?.addEventListener("click", startGroupQuiz);
+  document.getElementById("emptyStartQuizBtn")?.addEventListener("click", startGroupQuiz);
+  document.getElementById("emptyShowMasteredBtn")?.addEventListener("click", () => {
+    state.filterMode = "mastered";
+    renderStudyView();
+  });
 
   document.getElementById("wordListMount")?.addEventListener("click", handleCardClick);
 
@@ -662,12 +900,13 @@ async function handleCardClick(e) {
     await updateWordEntry(wordId, { status: nextStatus });
 
     const shouldRemoveFromView =
+      (state.filterMode === "todo" && nextStatus === "mastered") ||
       (state.filterMode === "mastered" && nextStatus !== "mastered") ||
       (state.filterMode === "unmastered" && nextStatus !== "unmastered") ||
       (state.studyScope.type === "smart-unmastered" && nextStatus !== "unmastered");
 
     if (shouldRemoveFromView) {
-      setTimeout(() => renderStudyView(), 220);
+      setTimeout(() => renderStudyView(), 260);
     }
     return;
   }
@@ -717,9 +956,15 @@ function openDetailSheet(item, editMode = false) {
   if (!body) return;
 
   if (editMode) {
-    if (titleEl) titleEl.textContent = "编辑词条释义与笔记";
+    if (titleEl) titleEl.textContent = "编辑词条释义与搭配";
     const meaningsLines = item.meanings
       .map((m) => `${m.pos ? m.pos + " " : ""}${m.text}`)
+      .join("\n");
+    const extraLines = (item.extraMeanings || [])
+      .map((m) => `${m.pos ? m.pos + " " : ""}${m.text}`)
+      .join("\n");
+    const phraseLines = (item.phrases || [])
+      .map((p) => `${p.phrase} | ${p.cn}`)
       .join("\n");
 
     body.innerHTML = `
@@ -728,12 +973,20 @@ function openDetailSheet(item, editMode = false) {
         <div style="font-weight:700; font-size:17px;">${escapeHtml(item.word)}</div>
       </div>
       <div class="setting-group">
-        <div class="setting-label">中文释义（每行一条，支持 n. / v. / adj. 前缀）</div>
-        <textarea id="editMeaningsInput" class="field-textarea" style="min-height:96px;">${escapeHtml(meaningsLines)}</textarea>
+        <div class="setting-label">正面遮罩核心释义（每行一条，建议精简）</div>
+        <textarea id="editMeaningsInput" class="field-textarea" style="min-height:78px;">${escapeHtml(meaningsLines)}</textarea>
       </div>
       <div class="setting-group">
-        <div class="setting-label">个人记忆与搭配笔记</div>
-        <input type="text" id="editNoteInput" class="field-input" value="${escapeHtml(item.note)}" placeholder="添加搭配、词根或熟词僻义提醒" />
+        <div class="setting-label">详情页延伸补充释义（选填，每行一条）</div>
+        <textarea id="editExtraMeaningsInput" class="field-textarea" style="min-height:66px;">${escapeHtml(extraLines)}</textarea>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">常见词组搭配（选填，每行格式：account for | 占…比例；解释）</div>
+        <textarea id="editPhrasesInput" class="field-textarea" style="min-height:66px;">${escapeHtml(phraseLines)}</textarea>
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">个人记忆与辨析笔记</div>
+        <input type="text" id="editNoteInput" class="field-input" value="${escapeHtml(item.note)}" placeholder="添加词根或熟词僻义提醒" />
       </div>
       <div style="display:flex; gap:8px;">
         <button class="secondary-btn" style="flex:1;" id="cancelEditWordBtn" type="button">取消</button>
@@ -744,19 +997,45 @@ function openDetailSheet(item, editMode = false) {
     document.getElementById("cancelEditWordBtn")?.addEventListener("click", () => openDetailSheet(item, false));
     document.getElementById("saveEditWordBtn")?.addEventListener("click", async () => {
       const rawLines = document.getElementById("editMeaningsInput")?.value || "";
+      const rawExtra = document.getElementById("editExtraMeaningsInput")?.value || "";
+      const rawPhrases = document.getElementById("editPhrasesInput")?.value || "";
       const noteVal = document.getElementById("editNoteInput")?.value || "";
+
+      const uncommonMap = new Map(item.meanings.map((m) => [m.text, Boolean(m.uncommon)]));
       const parsedMeanings = rawLines
         .split(/\r?\n/)
-        .map((line) => parsePosLine(line))
+        .map((line) => {
+          const parsed = parsePosLine(line);
+          if (!parsed) return null;
+          return { ...parsed, uncommon: uncommonMap.get(parsed.text) || false };
+        })
         .filter(Boolean);
 
       if (parsedMeanings.length === 0) {
-        showToast("请至少保留一条中文释义");
+        showToast("请至少保留一条正面核心释义");
         return;
       }
 
+      const parsedExtra = rawExtra
+        .split(/\r?\n/)
+        .map((line) => parsePosLine(line))
+        .filter(Boolean)
+        .map(({ pos, text }) => ({ pos, text }));
+
+      const parsedPhrases = rawPhrases
+        .split(/\r?\n/)
+        .map((line) => {
+          const match = line.match(/^([^|｜\t]+)[|｜\t]+(.+)$/);
+          if (!match) return null;
+          return { phrase: match[1].trim(), cn: match[2].trim() };
+        })
+        .filter(Boolean);
+
       const updated = await updateWordEntry(item.id, {
+        userEdited: true,
         meanings: parsedMeanings,
+        extraMeanings: parsedExtra,
+        phrases: parsedPhrases,
         note: noteVal.trim()
       });
       if (updated) {
@@ -773,18 +1052,26 @@ function openDetailSheet(item, editMode = false) {
   if (titleEl) titleEl.textContent = "详细释义与搭配";
   const ukLabel = item.uk ? `[${escapeHtml(item.uk)}]` : "🔊";
   const usLabel = item.us ? `[${escapeHtml(item.us)}]` : "🔊";
+  const isAiBusy = state.enrichingSingleWordId === item.id;
+
+  const extraMeanings = item.extraMeanings || [];
+  const phrases = item.phrases || [];
+  const derivatives = item.derivatives || [];
 
   body.innerHTML = `
     <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px; flex-wrap:wrap;">
       <div class="detail-headword">${escapeHtml(item.word)}</div>
-      <div style="display:flex; gap:6px; align-items:center;">
+      <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
         <button class="phonetic-pill" id="detailPlayUkBtn" type="button">🇬🇧 英 ${ukLabel}</button>
         <button class="phonetic-pill" id="detailPlayUsBtn" type="button">🇺🇸 美 ${usLabel}</button>
+        <button class="secondary-btn" id="detailAiEnrichBtn" type="button" style="padding:4px 8px; font-size:11.5px;" ${isAiBusy ? "disabled" : ""}>
+          ${isAiBusy ? "精编中..." : "✨ AI精编"}
+        </button>
         <button class="secondary-btn" id="detailEditBtn" type="button" style="padding:4px 8px; font-size:11.5px;">✏️ 编辑</button>
       </div>
     </div>
 
-    <div style="margin-top:8px; display:flex; flex-direction:column; gap:5px;">
+    <div style="margin-top:9px; display:flex; flex-direction:column; gap:5px;">
       ${item.meanings
         .map(
           (m) => `
@@ -798,10 +1085,76 @@ function openDetailSheet(item, editMode = false) {
     </div>
 
     ${
+      extraMeanings.length > 0
+        ? `
+      <div class="detail-section">
+        <div class="detail-sec-title">📖 延伸与补充释义</div>
+        <div style="display:flex; flex-direction:column; gap:4px;">
+          ${extraMeanings
+            .map(
+              (m) => `
+              <div class="cn-line" style="font-size:13px; color:var(--text-secondary);">
+                ${m.pos ? `<span class="pos-badge">${escapeHtml(m.pos)}</span>` : ""}
+                <span>${escapeHtml(m.text)}</span>
+              </div>
+            `
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+        : ""
+    }
+
+    ${
+      phrases.length > 0
+        ? `
+      <div class="detail-section">
+        <div class="detail-sec-title">🔗 常见词组与固定搭配</div>
+        <div class="detail-kv-list">
+          ${phrases
+            .map(
+              (p) => `
+              <div class="detail-kv-row">
+                <span class="detail-kv-en">${escapeHtml(p.phrase)}</span>
+                <span class="detail-kv-cn">${escapeHtml(p.cn)}</span>
+              </div>
+            `
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+        : ""
+    }
+
+    ${
+      derivatives.length > 0
+        ? `
+      <div class="detail-section">
+        <div class="detail-sec-title">🌿 单词其余词性形式（派生词）</div>
+        <div class="detail-kv-list">
+          ${derivatives
+            .map(
+              (d) => `
+              <div class="detail-kv-row">
+                <span class="detail-kv-en">${escapeHtml(d.word)} ${d.pos ? `<span class="pos-badge" style="font-weight:500;">${escapeHtml(d.pos)}</span>` : ""}</span>
+                <span class="detail-kv-cn">${escapeHtml(d.cn)}</span>
+              </div>
+            `
+            )
+            .join("")}
+        </div>
+      </div>
+    `
+        : ""
+    }
+
+    ${
       item.note
         ? `
       <div class="detail-section">
-        <div class="detail-sec-title">💡 记忆与搭配提示</div>
+        <div class="detail-sec-title">💡 记忆与辨析提示</div>
         <div style="font-size:13px; line-height:1.55; color:var(--text-secondary);">${escapeHtml(item.note)}</div>
       </div>
     `
@@ -812,12 +1165,12 @@ function openDetailSheet(item, editMode = false) {
       item.examples && item.examples.length > 0
         ? `
       <div class="detail-section">
-        <div class="detail-sec-title">🔊 语境例句（点击例句可直接朗读）</div>
-        <div id="detailExamplesList">
+        <div class="detail-sec-title">📝 语境双语例句</div>
+        <div>
           ${item.examples
             .map(
-              (ex, i) => `
-              <div class="example-box" data-ex-idx="${i}">
+              (ex) => `
+              <div class="example-box">
                 <div class="example-en">${escapeHtml(ex.en)}</div>
                 ${ex.cn ? `<div class="example-cn">${escapeHtml(ex.cn)}</div>` : ""}
               </div>
@@ -834,14 +1187,49 @@ function openDetailSheet(item, editMode = false) {
   document.getElementById("detailPlayUkBtn")?.addEventListener("click", () => playWordAudio(item, 1));
   document.getElementById("detailPlayUsBtn")?.addEventListener("click", () => playWordAudio(item, 2));
   document.getElementById("detailEditBtn")?.addEventListener("click", () => openDetailSheet(item, true));
-  document.getElementById("detailExamplesList")?.addEventListener("click", (e) => {
-    const box = e.target.closest("[data-ex-idx]");
-    if (!box) return;
-    const ex = item.examples[Number(box.dataset.exIdx)];
-    if (ex?.en) playSentenceAudio(ex.en, state.prefs.defaultAccent);
-  });
+  document.getElementById("detailAiEnrichBtn")?.addEventListener("click", () => handleSingleWordAiEnrich(item));
 
   openSheetById("detailSheet");
+}
+
+async function handleSingleWordAiEnrich(item) {
+  if (!state.aiConfig.apiKey || !state.aiConfig.baseUrl) {
+    showToast("请先配置本地 AI 接口与 API Key");
+    openAiConfigSheet();
+    return;
+  }
+  if (state.enrichingSingleWordId) return;
+
+  state.enrichingSingleWordId = item.id;
+  openDetailSheet(item, false);
+
+  try {
+    const patch = await enrichSingleWordWithAI(item.word, state.aiConfig);
+    const updated = await updateWordEntry(item.id, {
+      ...patch,
+      uk: patch.uk || item.uk,
+      us: patch.us || item.us
+    });
+    if (updated) {
+      const idx = state.bookWords.findIndex((w) => w.id === item.id);
+      if (idx >= 0) state.bookWords[idx] = updated;
+      state.enrichingSingleWordId = null;
+      if (state.view === "study") renderStudyView();
+      if (state.activeDetailWordId === item.id) {
+        openDetailSheet(updated, false);
+      }
+      showToast(`已完成「${item.word}」AI 深度精编`);
+      return;
+    }
+  } catch (err) {
+    showToast(`AI 精编失败：${err.message}`);
+  }
+
+  state.enrichingSingleWordId = null;
+  const latest = state.bookWords.find((w) => w.id === item.id) || item;
+  if (state.activeDetailWordId === item.id) {
+    openDetailSheet(latest, false);
+  }
 }
 
 function openBookSheet() {
@@ -909,7 +1297,7 @@ function updateImportAiHint() {
   if (!hint) return;
   if (state.importEnrichMode === "ai") {
     if (state.aiConfig.apiKey && state.aiConfig.baseUrl) {
-      hint.innerHTML = `已配置 AI 模型 <strong>${escapeHtml(state.aiConfig.model || "gpt-4o-mini")}</strong>，导入时将自动生成熟词僻义与双语例句。`;
+      hint.innerHTML = `已配置 AI 模型 <strong>${escapeHtml(state.aiConfig.model || "gpt-4o-mini")}</strong>，导入时将自动精编核心义、考试常见僻义、延伸释义、常见词组、其余词性形式与双语例句。`;
     } else {
       hint.innerHTML = `尚未配置 API Key，<a href="#" id="inlineGoAiCfg" style="color:var(--accent); font-weight:600;">点此填写 AI 接口</a>（不填则自动降级为内置离线词典）。`;
       document.getElementById("inlineGoAiCfg")?.addEventListener("click", (e) => {
@@ -946,6 +1334,8 @@ function renderApp() {
   renderHeader();
   if (state.view === "home") {
     renderHomeView();
+  } else if (state.view === "quiz") {
+    renderQuizView();
   } else {
     renderStudyView();
   }
@@ -990,11 +1380,15 @@ function bindGlobalSheetEvents() {
     else updateStudyHeaderAndFilterCounts();
   });
 
-  // 设置面板：筛选模式
+  // 设置面板：筛选模式（组内同步记忆为默认筛选偏好）
   document.getElementById("filterModeOpts")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-filter]");
     if (!btn) return;
     state.filterMode = btn.dataset.filter;
+    if (state.studyScope.type === "group") {
+      state.prefs.defaultFilterMode = state.filterMode;
+      savePreferences(state.prefs);
+    }
     if (state.view === "study") renderStudyView();
     else updateStudyHeaderAndFilterCounts();
   });

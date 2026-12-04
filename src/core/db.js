@@ -1,10 +1,11 @@
 // 唯一权威持久化层（IndexedDB + 内存降级支持，兼容无痕模式与 Node 单元测试）
 
-import { normalizeWordEntry } from "./models.js";
+import { VALID_STATUSES, normalizeWordEntry } from "./models.js";
 
 const DB_NAME = "memorize_words_pwa_db";
 const DB_VERSION = 1;
 export const BUILTIN_BOOK_ID = "builtin-default";
+export const BUILTIN_CONTENT_VERSION = 2;
 
 let dbPromise = null;
 const memoryFallback = {
@@ -54,12 +55,71 @@ function txDone(tx) {
   });
 }
 
+function mergeBuiltinWordUpgrade(oldEntry, freshEntry) {
+  const userEdited = Boolean(oldEntry.userEdited);
+  return normalizeWordEntry(
+    {
+      ...freshEntry,
+      id: oldEntry.id,
+      bookId: oldEntry.bookId,
+      order: oldEntry.order,
+      status: oldEntry.status,
+      starred: oldEntry.starred,
+      userEdited,
+      meanings: userEdited ? oldEntry.meanings : freshEntry.meanings,
+      extraMeanings:
+        userEdited && oldEntry.extraMeanings?.length > 0 ? oldEntry.extraMeanings : freshEntry.extraMeanings,
+      note: userEdited && oldEntry.note ? oldEntry.note : freshEntry.note
+    },
+    oldEntry.bookId,
+    oldEntry.order
+  );
+}
+
 /**
- * 首次启动自动注入内置 775 词生词本；若已初始化则直接跳过，保留用户学习进度
+ * 首次启动注入内置 775 词生词本；若本地已有旧版内置词库，则自动无损热升级词条内容并完整保留掌握/收藏进度与自定义词条
  */
 export async function ensureBuiltinSeeded(loadBuiltinWordsFn) {
   const books = await listBooks();
   if (books.length > 0) {
+    const builtinBook = books.find((b) => b.id === BUILTIN_BOOK_ID);
+    if (builtinBook && Number(builtinBook.contentVersion || 1) < BUILTIN_CONTENT_VERSION) {
+      const rawWords = await loadBuiltinWordsFn();
+      const existingWords = await getWordsByBook(BUILTIN_BOOK_ID);
+      const oldById = new Map(existingWords.map((w) => [w.id, w]));
+      const oldByWord = new Map(existingWords.map((w) => [w.word.toLowerCase(), w]));
+
+      const upgradedWords = [];
+      for (let idx = 0; idx < rawWords.length; idx++) {
+        const raw = rawWords[idx];
+        const fresh = normalizeWordEntry(raw, BUILTIN_BOOK_ID, raw.order || idx + 1);
+        const matchedOld = oldById.get(fresh.id) || oldByWord.get(fresh.word.toLowerCase());
+        if (matchedOld) {
+          upgradedWords.push(mergeBuiltinWordUpgrade(matchedOld, fresh));
+        } else {
+          upgradedWords.push(fresh);
+        }
+      }
+
+      const nextBook = {
+        ...builtinBook,
+        contentVersion: BUILTIN_CONTENT_VERSION,
+        updatedAt: new Date().toISOString()
+      };
+
+      const db = await openDatabase();
+      if (!db) {
+        memoryFallback.books.set(nextBook.id, nextBook);
+        for (const w of upgradedWords) memoryFallback.words.set(w.id, w);
+      } else {
+        const tx = db.transaction(["books", "words"], "readwrite");
+        tx.objectStore("books").put(nextBook);
+        const wStore = tx.objectStore("words");
+        for (const w of upgradedWords) wStore.put(w);
+        await txDone(tx);
+      }
+      return listBooks();
+    }
     return books;
   }
 
@@ -69,6 +129,7 @@ export async function ensureBuiltinSeeded(loadBuiltinWordsFn) {
     id: BUILTIN_BOOK_ID,
     name: "核心生词本",
     isBuiltin: true,
+    contentVersion: BUILTIN_CONTENT_VERSION,
     createdAt: now,
     updatedAt: now
   };
@@ -143,6 +204,39 @@ export async function updateWordEntry(wordId, patch) {
   store.put(updated);
   await txDone(tx);
   return updated;
+}
+
+export async function batchUpdateWordStatuses(updates) {
+  if (!Array.isArray(updates) || updates.length === 0) return 0;
+  const validList = updates.filter((u) => u && u.id && VALID_STATUSES.has(u.status));
+  if (validList.length === 0) return 0;
+
+  const db = await openDatabase();
+  if (!db) {
+    let count = 0;
+    for (const { id, status } of validList) {
+      const existing = memoryFallback.words.get(id);
+      if (existing) {
+        memoryFallback.words.set(id, { ...existing, status });
+        count++;
+      }
+    }
+    return count;
+  }
+
+  const tx = db.transaction("words", "readwrite");
+  const store = tx.objectStore("words");
+  let count = 0;
+
+  for (const { id, status } of validList) {
+    const existing = await reqToPromise(store.get(id));
+    if (existing) {
+      store.put({ ...existing, status });
+      count++;
+    }
+  }
+  await txDone(tx);
+  return count;
 }
 
 export async function appendWordsToBook(bookId, rawEntries) {
@@ -281,6 +375,7 @@ export async function importFullBackup(payload) {
     id: String(b.id),
     name: String(b.name || "未命名词书"),
     isBuiltin: Boolean(b.isBuiltin),
+    contentVersion: Number.isFinite(Number(b.contentVersion)) ? Number(b.contentVersion) : 1,
     createdAt: b.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString()
   }));
