@@ -843,23 +843,25 @@ function animateRemoveCardFromList(cardEl, wordId) {
   if (!cardEl || cardEl.dataset.removing === "1") return;
   cardEl.dataset.removing = "1";
 
-  // 停留 160ms 让用户看清左侧绿条/红条点亮反馈，随后平滑向右消融并收拢高度
+  // 停留 150ms 让用户看清左侧绿条/红条点亮反馈，随后平滑向右滑出并收拢高度
   setTimeout(() => {
     if (!cardEl.isConnected) return;
     const startHeight = cardEl.getBoundingClientRect().height;
     cardEl.style.animation = "none";
     cardEl.style.height = `${startHeight}px`;
-    void cardEl.offsetHeight; // 锁定起始高度帧
-
+    cardEl.style.opacity = "1";
+    cardEl.style.transform = "translateX(0) scale(1)";
     cardEl.classList.add("is-collapsing");
-    requestAnimationFrame(() => {
-      cardEl.style.height = "0px";
-      cardEl.style.marginBottom = "0px";
-      cardEl.style.borderTopWidth = "0px";
-      cardEl.style.borderBottomWidth = "0px";
-      cardEl.style.opacity = "0";
-      cardEl.style.transform = "translateX(22px) scale(0.96)";
-    });
+
+    // 必须在挂载 .is-collapsing 过渡规则后强制同步布局，锁定过渡起点帧
+    void cardEl.offsetHeight;
+
+    cardEl.style.height = "0px";
+    cardEl.style.marginBottom = "0px";
+    cardEl.style.borderTopWidth = "0px";
+    cardEl.style.borderBottomWidth = "0px";
+    cardEl.style.opacity = "0";
+    cardEl.style.transform = "translateX(28px) scale(0.96)";
 
     setTimeout(() => {
       state.cnRevealedSet.delete(wordId);
@@ -878,8 +880,8 @@ function animateRemoveCardFromList(cardEl, wordId) {
         const strip = el.querySelector(".status-strip");
         if (strip) strip.textContent = String(idx + 1);
       });
-    }, 290);
-  }, 160);
+    }, 310);
+  }, 150);
 }
 
 async function handleCardClick(e) {
@@ -1622,7 +1624,18 @@ async function initApp() {
   renderApp();
 
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let refreshing = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (hadController && !refreshing) {
+        refreshing = true;
+        window.location.reload();
+      }
+    });
+    navigator.serviceWorker
+      .register("./sw.js", { updateViaCache: "none" })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   }
 }
 

@@ -1,6 +1,6 @@
 // Service Worker：预缓存核心应用壳与初始词库，懒加载缓存离线兜底大词典，音频与 AI 接口走网络直连
 
-const CACHE_NAME = "memorize-words-shell-v3";
+const CACHE_NAME = "memorize-words-shell-v4";
 const PRECACHE_URLS = [
   "./",
   "./index.html",
@@ -60,19 +60,17 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // 应用壳采用 Stale-While-Revalidate，保证手机秒开且发版后自动静默更新
+  // 应用壳与词库采用 Network-First（附 cache: 'no-cache' ETag 协商）：
+  // 联网时永远第一时间拿到最新发布的 HTML/JS/CSS，断网离线时无缝回退本地缓存
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((resp) => {
-          if (resp.ok) {
-            const clone = resp.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(request, clone));
-          }
-          return resp;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(request, { cache: "no-cache" })
+      .then((resp) => {
+        if (resp && resp.ok) {
+          const clone = resp.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(request, clone));
+        }
+        return resp;
+      })
+      .catch(() => caches.match(request))
   );
 });

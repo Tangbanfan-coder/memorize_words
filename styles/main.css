@@ -540,14 +540,16 @@ select {
 
 .word-card.is-collapsing {
   pointer-events: none;
+  min-height: 0 !important;
+  flex: 0 0 auto;
   will-change: height, margin-bottom, opacity, transform;
   transition:
-    height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    margin-bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    border-top-width 0.28s ease,
-    border-bottom-width 0.28s ease,
-    opacity 0.22s ease,
-    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+    height 0.30s cubic-bezier(0.22, 1, 0.36, 1),
+    margin-bottom 0.30s cubic-bezier(0.22, 1, 0.36, 1),
+    border-top-width 0.30s ease,
+    border-bottom-width 0.30s ease,
+    opacity 0.24s ease,
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .word-card.is-expanded {
