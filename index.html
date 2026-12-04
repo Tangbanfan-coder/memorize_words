@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-color-mode="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#F4F5F9" id="metaThemeColor" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="清词本" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="apple-touch-icon" href="./assets/icon.svg" />
+  <title>清词本 · 自定义遮罩背单词</title>
+  <link rel="stylesheet" href="./styles/main.css" />
+</head>
+<body>
+  <div class="app-shell" id="appRoot" data-display-mode="mask-cn">
+    <div class="scroll-container" id="scrollContainer">
+      <!-- 动态顶部栏 -->
+      <header class="app-header" id="appHeader"></header>
+
+      <!-- 主内容挂载区（分组主页 / 刷词列表页） -->
+      <main id="mainMount"></main>
+    </div>
+
+    <!-- 半屏抽屉背景遮罩 -->
+    <div class="sheet-backdrop" id="sheetBackdrop"></div>
+
+    <!-- 1. 设置与数据管理抽屉 -->
+    <section class="bottom-sheet" id="settingsSheet" aria-label="设置">
+      <div class="sheet-header">
+        <span class="sheet-title">显示与学习设置</span>
+        <button class="sheet-close" data-close-sheet>✕</button>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label">单词显示</div>
+        <div class="setting-options" id="displayModeOpts">
+          <button class="opt-pill" data-display="show-all">中英显示</button>
+          <button class="opt-pill active" data-display="mask-cn">遮罩中文</button>
+          <button class="opt-pill" data-display="mask-en">遮罩英文</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label">单词排序</div>
+        <div class="setting-options" id="sortModeOpts">
+          <button class="opt-pill" data-sort="random">随机乱序</button>
+          <button class="opt-pill" data-sort="alpha">字母正序</button>
+          <button class="opt-pill active" data-sort="origin">词库原序</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label">单词类别</div>
+        <div class="setting-options cols-4" id="filterModeOpts">
+          <button class="opt-pill active" data-filter="all">全部</button>
+          <button class="opt-pill" data-filter="unmastered">未掌握</button>
+          <button class="opt-pill" data-filter="mastered">已掌握</button>
+          <button class="opt-pill" data-filter="starred">已收藏</button>
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label">点击英文默认点读口音</div>
+        <div class="setting-options cols-2" id="accentModeOpts">
+          <button class="opt-pill active" data-accent="2">🇺🇸 美音优先</button>
+          <button class="opt-pill" data-accent="1">🇬🇧 英音优先</button>
+        </div>
+      </div>
+
+      <div class="setting-group" style="margin-bottom: 4px;">
+        <div class="setting-label">外观、AI 接口与备份</div>
+        <div class="setting-options cols-2">
+          <button class="opt-pill" id="toggleThemeBtn">🌙 深色护眼</button>
+          <button class="opt-pill" id="openAiConfigBtn">🤖 AI 查词配置</button>
+          <button class="opt-pill" id="exportBackupBtn">💾 导出进度备份</button>
+          <button class="opt-pill" id="importBackupBtn">📂 恢复备份文件</button>
+        </div>
+        <input type="file" id="backupFileInput" accept=".json,application/json" class="hidden" />
+      </div>
+    </section>
+
+    <!-- 2. 详细释义与自定义编辑抽屉 -->
+    <section class="bottom-sheet" id="detailSheet" aria-label="详细释义">
+      <div class="sheet-header">
+        <span class="sheet-title" id="detailSheetTitle">详细释义与搭配</span>
+        <button class="sheet-close" data-close-sheet>✕</button>
+      </div>
+      <div id="detailBody"></div>
+    </section>
+
+    <!-- 3. 自定义导入生词抽屉 -->
+    <section class="bottom-sheet" id="importSheet" aria-label="自定义导入生词">
+      <div class="sheet-header">
+        <span class="sheet-title">导入自定义生词</span>
+        <button class="sheet-close" data-close-sheet>✕</button>
+      </div>
+
+      <div class="setting-group">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <span class="setting-label" style="margin:0;">粘贴单词或选择 TXT 文件（自动去重）</span>
+          <button class="secondary-btn" id="pickTxtFileBtn" type="button">📄 选择 .txt 文件</button>
+          <input type="file" id="txtFileInput" accept=".txt,.csv,.tsv,text/plain" class="hidden" />
+        </div>
+        <textarea
+          id="importTextarea"
+          class="field-textarea"
+          placeholder="每行一个单词或短语，例如：&#10;assumption&#10;cater to&#10;fine | n. 罚金；adj. 精美的（可选自带释义）"
+        ></textarea>
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label">导入位置</div>
+        <div class="setting-options cols-2" id="importTargetOpts">
+          <button class="opt-pill active" data-target="append" type="button">追加到当前词书</button>
+          <button class="opt-pill" data-target="new-book" type="button">新建独立词书</button>
+        </div>
+        <input
+          type="text"
+          id="newBookNameInput"
+          class="field-input hidden"
+          style="margin-top:8px;"
+          placeholder="输入新词书名称，如：2026 外刊生词"
+        />
+      </div>
+
+      <div class="setting-group">
+        <div class="setting-label">中文释义与音标补全方式</div>
+        <div class="setting-options cols-2" id="importEnrichOpts">
+          <button class="opt-pill active" data-enrich="offline" type="button">⚡ 内置词典秒查</button>
+          <button class="opt-pill" data-enrich="ai" type="button">✨ AI 深度精编</button>
+        </div>
+        <div id="importAiHint" style="font-size:11.5px; color:var(--text-muted); margin-top:6px;">
+          内置离线词库涵盖四六级/考研/雅思/COCA高频词，免费零延迟；读音统一走有道真人发音。
+        </div>
+      </div>
+
+      <button class="full-btn" id="confirmImportBtn" type="button">开始导入</button>
+    </section>
+
+    <!-- 4. 词书切换管理抽屉 -->
+    <section class="bottom-sheet" id="bookSheet" aria-label="词书列表">
+      <div class="sheet-header">
+        <span class="sheet-title">切换词书</span>
+        <button class="sheet-close" data-close-sheet>✕</button>
+      </div>
+      <div id="bookListBody"></div>
+    </section>
+
+    <!-- 5. AI 接口本地配置抽屉 -->
+    <section class="bottom-sheet" id="aiConfigSheet" aria-label="AI查词接口配置">
+      <div class="sheet-header">
+        <span class="sheet-title">AI 精编接口配置（可选）</span>
+        <button class="sheet-close" data-close-sheet>✕</button>
+      </div>
+      <p style="font-size:12px; color:var(--text-secondary); margin:0 0 12px; line-height:1.5;">
+        仅在导入新词且勾选「AI 深度精编」时调用，用于自动生成生僻短语、熟词僻义与双语例句。密钥<strong>仅保存在当前手机浏览器本地</strong>，不会上传至 GitHub。
+      </p>
+      <div class="setting-group">
+        <div class="setting-label">API Base URL（兼容 OpenAI 格式）</div>
+        <input type="url" id="aiBaseUrlInput" class="field-input" placeholder="https://api.openai.com/v1" />
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">API Key</div>
+        <input type="password" id="aiApiKeyInput" class="field-input" placeholder="sk-..." autocomplete="off" />
+      </div>
+      <div class="setting-group">
+        <div class="setting-label">模型名称 (Model)</div>
+        <input type="text" id="aiModelInput" class="field-input" placeholder="gpt-4o-mini / deepseek-chat" />
+      </div>
+      <button class="full-btn" id="saveAiConfigBtn" type="button">保存本地配置</button>
+    </section>
+
+    <div class="toast-msg" id="appToast"></div>
+  </div>
+
+  <script type="module" src="./src/ui/app.js"></script>
+</body>
+</html>

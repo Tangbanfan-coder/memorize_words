@@ -1,0 +1,19 @@
+{
+  "name": "清词本 · 自定义遮罩背单词",
+  "short_name": "清词本",
+  "description": "无限制自定义导入、中英遮罩自测、真人双发音与熟词僻义个人生词本",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F4F5F9",
+  "theme_color": "#F4F5F9",
+  "icons": [
+    {
+      "src": "./assets/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
