@@ -160,15 +160,20 @@ export function bindGlobalSheetEvents() {
     else updateStudyHeaderAndFilterCounts();
   });
 
-  // 设置面板：筛选模式（组内同步记忆为默认筛选偏好）
+  // 设置面板：筛选模式（组内同步记忆为默认筛选偏好；主页仅设置组内默认偏好）
   document.getElementById("filterModeOpts")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-filter]");
     if (!btn) return;
-    state.filterMode = btn.dataset.filter;
-    if (state.studyScope.type === "group") {
-      state.prefs.defaultFilterMode = state.filterMode;
+    if (state.view === "home") {
+      state.prefs.defaultFilterMode = btn.dataset.filter;
       savePreferences(state.prefs);
+      updateStudyHeaderAndFilterCounts();
+      return;
     }
+    if (state.studyScope.type !== "group") return;
+    state.filterMode = btn.dataset.filter;
+    state.prefs.defaultFilterMode = state.filterMode;
+    savePreferences(state.prefs);
     if (state.view === "study") requestStudyRender();
     else updateStudyHeaderAndFilterCounts();
   });

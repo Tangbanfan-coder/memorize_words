@@ -1,7 +1,7 @@
-// 分组主页视图 (HomeView)：总进度看板、未掌握攻坚本/收藏夹入口与 60 词分组列表
+// 分组主页视图 (HomeView)：总进度看板、四类状态直达入口（已掌握/未掌握/待自测/已收藏）与 60 词分组列表
 
-import { GROUP_SIZE, computeStats, sliceIntoGroups } from "../core/models.js";
-import { state, escapeHtml, showToast } from "./state.js";
+import { GROUP_SIZE, SMART_SCOPE_META, computeStats, sliceIntoGroups } from "../core/models.js";
+import { state, escapeHtml } from "./state.js";
 import { enterStudyScope } from "./study-view.js";
 
 export function renderHomeView() {
@@ -64,41 +64,24 @@ export function renderHomeView() {
           <div class="progress-seg-mastered" style="width:${masteredWidth}%"></div>
           <div class="progress-seg-unmastered" style="width:${unmasteredWidth}%"></div>
         </div>
-        <div class="hero-stats-row">
-          <div>
+        <div class="hero-stats-row" id="heroStatsRow">
+          <button class="stat-cell-btn" data-enter-scope="smart-mastered" type="button">
             <div class="stat-cell-val" style="color:var(--color-mastered)">${stats.mastered}</div>
-            <div class="stat-cell-lbl">已掌握</div>
-          </div>
-          <div>
+            <div class="stat-cell-lbl">已掌握<span class="stat-cell-arrow">›</span></div>
+          </button>
+          <button class="stat-cell-btn" data-enter-scope="smart-unmastered" type="button">
             <div class="stat-cell-val" style="color:var(--color-unmastered)">${stats.unmastered}</div>
-            <div class="stat-cell-lbl">未掌握</div>
-          </div>
-          <div>
+            <div class="stat-cell-lbl">未掌握<span class="stat-cell-arrow">›</span></div>
+          </button>
+          <button class="stat-cell-btn" data-enter-scope="smart-unmarked" type="button">
             <div class="stat-cell-val">${stats.unmarked}</div>
-            <div class="stat-cell-lbl">待自测</div>
-          </div>
-          <div>
+            <div class="stat-cell-lbl">待自测<span class="stat-cell-arrow">›</span></div>
+          </button>
+          <button class="stat-cell-btn" data-enter-scope="smart-starred" type="button">
             <div class="stat-cell-val" style="color:var(--color-star)">${stats.starred}</div>
-            <div class="stat-cell-lbl">已收藏</div>
-          </div>
+            <div class="stat-cell-lbl">已收藏<span class="stat-cell-arrow">›</span></div>
+          </button>
         </div>
-      </section>
-
-      <section class="smart-collections">
-        <button class="smart-card ${stats.unmastered === 0 ? "is-empty" : ""}" id="enterUnmasteredBtn" type="button">
-          <div>
-            <div class="smart-title">未掌握攻坚</div>
-            <div class="smart-sub">${stats.unmastered} 个重点词</div>
-          </div>
-          <div class="smart-badge" style="background:var(--color-unmastered-soft); color:var(--color-unmastered);">✕</div>
-        </button>
-        <button class="smart-card ${stats.starred === 0 ? "is-empty" : ""}" id="enterStarredBtn" type="button">
-          <div>
-            <div class="smart-title">我的收藏夹</div>
-            <div class="smart-sub">${stats.starred} 个收藏词</div>
-          </div>
-          <div class="smart-badge" style="background:var(--color-star-soft); color:var(--color-star);">★</div>
-        </button>
       </section>
 
       <div class="section-heading">
@@ -111,6 +94,18 @@ export function renderHomeView() {
     </div>
   `;
 
+  document.getElementById("heroStatsRow")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-enter-scope]");
+    if (!btn) return;
+    const meta = SMART_SCOPE_META[btn.dataset.enterScope];
+    if (!meta) return;
+    enterStudyScope({
+      type: meta.type,
+      groupIndex: 0,
+      title: meta.title
+    });
+  });
+
   document.getElementById("groupGrid")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-enter-group]");
     if (!btn) return;
@@ -119,21 +114,5 @@ export function renderHomeView() {
       groupIndex: Number(btn.dataset.enterGroup),
       title: `Group ${btn.dataset.enterGroup}`
     });
-  });
-
-  document.getElementById("enterUnmasteredBtn")?.addEventListener("click", () => {
-    if (stats.unmastered === 0) {
-      showToast("当前还没有标记为「未掌握」的单词");
-      return;
-    }
-    enterStudyScope({ type: "smart-unmastered", groupIndex: 0, title: "未掌握攻坚本" });
-  });
-
-  document.getElementById("enterStarredBtn")?.addEventListener("click", () => {
-    if (stats.starred === 0) {
-      showToast("当前还没有收藏的单词");
-      return;
-    }
-    enterStudyScope({ type: "smart-starred", groupIndex: 0, title: "我的收藏夹" });
   });
 }

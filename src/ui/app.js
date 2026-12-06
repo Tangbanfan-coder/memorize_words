@@ -11,6 +11,7 @@ import {
   applyThemeAndDisplayPrefs,
   getCurrentBook,
   getScopeBaseWords,
+  formatStudyHeaderSub,
   switchBook,
   registerViewRenderers
 } from "./state.js";
@@ -91,7 +92,7 @@ function renderHeader() {
       <div class="header-center">
         <div class="header-title">${escapeHtml(state.studyScope.title)}</div>
         <div class="header-sub" id="studyHeaderStats">
-          待攻克 ${stats.todo} · 已掌握 ${stats.mastered} · 共 ${stats.total}
+          ${escapeHtml(formatStudyHeaderSub(state.studyScope, stats))}
         </div>
       </div>
       <button class="icon-btn" id="studySettingsBtn" type="button" title="显示与筛选设置">

@@ -2,12 +2,15 @@
 
 import {
   GROUP_SIZE,
+  SMART_SCOPE_META,
   computeStats,
   createShuffledOrderMap,
-  filterAndSortWords
+  filterAndSortWords,
+  matchesFilterMode,
+  matchesStudyScope
 } from "../core/models.js";
 import { updateWordEntry } from "../core/db.js";
-import { playWordAudio } from "../services/audio.js";
+import { playWordAudio, stopAudio } from "../services/audio.js";
 import {
   state,
   escapeHtml,
@@ -171,8 +174,18 @@ export function renderStudyView() {
     `;
   }
 
+  const smartMeta = SMART_SCOPE_META[state.studyScope.type];
   let emptyHtml = '<div class="empty-state">当前筛选条件下没有匹配的单词 ✨</div>';
-  if (visibleWords.length === 0 && state.filterMode === "todo" && scopeWords.length > 0) {
+  if (visibleWords.length === 0 && smartMeta) {
+    emptyHtml = `
+      <div class="group-done-card">
+        <div style="font-size:15px; font-weight:650; color:var(--text-primary);">${escapeHtml(smartMeta.emptyText)}</div>
+        <div class="group-done-actions" style="margin-top:12px;">
+          <button class="secondary-btn" id="emptyBackHomeBtn" type="button">‹ 返回分组主页</button>
+        </div>
+      </div>
+    `;
+  } else if (visibleWords.length === 0 && state.filterMode === "todo" && scopeWords.length > 0) {
     emptyHtml = `
       <div class="group-done-card">
         <div style="font-size:28px; margin-bottom:6px;">🎉</div>
@@ -228,6 +241,12 @@ export function renderStudyView() {
     state.filterMode = "mastered";
     renderStudyView();
   });
+  document.getElementById("emptyBackHomeBtn")?.addEventListener("click", () => {
+    stopAudio();
+    state.view = "home";
+    requestAppRender();
+    requestAnimationFrame(() => setScrollTop(state.homeScrollTop));
+  });
 
   document.getElementById("wordListMount")?.addEventListener("click", handleCardClick);
 
@@ -255,7 +274,7 @@ export function renderStudyView() {
     state.sortMode = "random";
     state.randomRankMap = createShuffledOrderMap(getScopeBaseWords());
     renderStudyView();
-    showToast("已随机打乱当前组顺序");
+    showToast("已随机打乱当前列表顺序");
   });
 
   document.getElementById("quickRemaskBtn")?.addEventListener("click", () => {
@@ -311,14 +330,24 @@ export function animateRemoveCardFromList(cardEl, wordId) {
 }
 
 async function handleCardClick(e) {
-  const actionEl = e.target.closest("[data-action]");
-  if (!actionEl) return;
   const cardEl = e.target.closest(".word-card");
   if (!cardEl) return;
 
   const wordId = cardEl.dataset.id;
   const item = state.bookWords.find((w) => w.id === wordId);
   if (!item) return;
+
+  const actionEl = e.target.closest("[data-action]");
+  if (!actionEl) {
+    // 点击卡片左侧状态边条或非发音空白区时，展开/收起底部操作抽屉，便于随时改标「已掌握 / 未掌握 / 收藏」
+    if (!e.target.closest(".card-drawer")) {
+      const next = !state.expandedSet.has(wordId);
+      if (next) state.expandedSet.add(wordId);
+      else state.expandedSet.delete(wordId);
+      cardEl.classList.toggle("is-expanded", next);
+    }
+    return;
+  }
 
   const action = actionEl.dataset.action;
 
@@ -371,10 +400,8 @@ async function handleCardClick(e) {
     updateStudyHeaderAndFilterCounts();
 
     const shouldRemoveFromView =
-      (state.filterMode === "todo" && nextStatus === "mastered") ||
-      (state.filterMode === "mastered" && nextStatus !== "mastered") ||
-      (state.filterMode === "unmastered" && nextStatus !== "unmastered") ||
-      (state.studyScope.type === "smart-unmastered" && nextStatus !== "unmastered");
+      !matchesStudyScope(item, state.studyScope) ||
+      !matchesFilterMode(item, state.filterMode);
 
     if (shouldRemoveFromView) {
       animateRemoveCardFromList(cardEl, wordId);
@@ -390,10 +417,11 @@ async function handleCardClick(e) {
     cardEl.classList.toggle("is-starred", nextStarred);
     updateStudyHeaderAndFilterCounts();
 
-    if (
-      (state.filterMode === "starred" && !nextStarred) ||
-      (state.studyScope.type === "smart-starred" && !nextStarred)
-    ) {
+    const shouldRemoveFromView =
+      !matchesStudyScope(item, state.studyScope) ||
+      !matchesFilterMode(item, state.filterMode);
+
+    if (shouldRemoveFromView) {
       animateRemoveCardFromList(cardEl, wordId);
     }
     await updateWordEntry(wordId, { starred: nextStarred });

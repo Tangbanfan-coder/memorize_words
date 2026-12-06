@@ -4,6 +4,33 @@ export const GROUP_SIZE = 60;
 export const VALID_STATUSES = new Set(["unmarked", "unmastered", "mastered"]);
 export const VALID_FILTERS = new Set(["todo", "all", "unmastered", "mastered", "starred"]);
 
+export const SMART_SCOPE_META = Object.freeze({
+  "smart-mastered": {
+    type: "smart-mastered",
+    statKey: "mastered",
+    title: "已掌握",
+    emptyText: "当前还没有标记为「已掌握」的单词"
+  },
+  "smart-unmastered": {
+    type: "smart-unmastered",
+    statKey: "unmastered",
+    title: "未掌握",
+    emptyText: "当前还没有标记为「未掌握」的单词"
+  },
+  "smart-unmarked": {
+    type: "smart-unmarked",
+    statKey: "unmarked",
+    title: "待自测",
+    emptyText: "当前没有「待自测」的单词"
+  },
+  "smart-starred": {
+    type: "smart-starred",
+    statKey: "starred",
+    title: "已收藏",
+    emptyText: "当前还没有收藏的单词"
+  }
+});
+
 const POS_PREFIX_RE = /^([a-zA-Z]{1,6}\.(?:\/[a-zA-Z]{1,6}\.)?)\s*(.+)$/;
 const POS_SUFFIX_RE = /^(.+?)\s*[（(]([a-zA-Z]{1,6}\.)[)）]$/;
 
@@ -287,22 +314,57 @@ export function createShuffledOrderMap(words, rng = Math.random) {
 }
 
 /**
+ * 判断单个词条是否属于指定的刷词作用域（60词分组或主页四类状态词集）
+ */
+export function matchesStudyScope(word, scope) {
+  if (!word || !scope) return false;
+  switch (scope.type) {
+    case "smart-mastered":
+      return word.status === "mastered";
+    case "smart-unmastered":
+      return word.status === "unmastered";
+    case "smart-unmarked":
+      return word.status === "unmarked";
+    case "smart-starred":
+      return Boolean(word.starred);
+    default:
+      return true;
+  }
+}
+
+/**
+ * 提取指定刷词作用域下的基准词条集合
+ */
+export function selectScopeWords(words, scope, groupSize = GROUP_SIZE) {
+  if (!Array.isArray(words) || words.length === 0) return [];
+  if (scope && SMART_SCOPE_META[scope.type]) {
+    return words.filter((w) => matchesStudyScope(w, scope));
+  }
+  const groups = sliceIntoGroups(words, groupSize);
+  const target = groups.find((g) => g.index === scope?.groupIndex) || groups[0];
+  return target ? target.words : [];
+}
+
+/**
+ * 判断单个词条是否命中组内筛选模式
+ */
+export function matchesFilterMode(word, filterMode = "todo") {
+  if (!word) return false;
+  if (filterMode === "todo") return word.status !== "mastered";
+  if (filterMode === "unmastered") return word.status === "unmastered";
+  if (filterMode === "mastered") return word.status === "mastered";
+  if (filterMode === "starred") return Boolean(word.starred);
+  return true;
+}
+
+/**
  * 对当前视图词条执行筛选与排序（不修改输入数组）
  */
 export function filterAndSortWords(words, { filterMode = "todo", sortMode = "origin", randomRankMap = null } = {}) {
-  let result = words;
-
-  if (filterMode === "todo") {
-    result = words.filter((w) => w.status !== "mastered");
-  } else if (filterMode === "unmastered") {
-    result = words.filter((w) => w.status === "unmastered");
-  } else if (filterMode === "mastered") {
-    result = words.filter((w) => w.status === "mastered");
-  } else if (filterMode === "starred") {
-    result = words.filter((w) => w.starred);
-  } else {
-    result = [...words];
-  }
+  const result =
+    filterMode === "all" || !VALID_FILTERS.has(filterMode)
+      ? [...words]
+      : words.filter((w) => matchesFilterMode(w, filterMode));
 
   if (sortMode === "alpha") {
     result.sort((a, b) => a.word.localeCompare(b.word, "en", { sensitivity: "base" }));

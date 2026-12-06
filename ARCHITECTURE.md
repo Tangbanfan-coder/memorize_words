@@ -28,12 +28,12 @@ src/ui/app.js (顶层路由与启动)
 | `index.html` | PWA 页面壳与 5 个底部抽屉静态骨架 | `#appHeader`, `#mainMount`, `#settingsSheet`, `#detailSheet`, `#importSheet`, `#bookSheet`, `#aiConfigSheet` |
 | `sw.js` | 离线缓存与版本升级控制 | `CACHE_NAME`, `PRECACHE_URLS`（新增/重命名 `src/` 模块时必须同步更新） |
 | `styles/main.css` | 浅/深色令牌、三视图与抽屉样式系统 | 见第 3 节 CSS 分区注释锚点表（修改样式时按注释标题检索，勿全文通读） |
-| `src/core/models.js` | 纯函数模型（无 DOM 依赖） | `normalizeWordEntry`, `splitConciseAndExtraMeanings`, `computeStats`, `sliceIntoGroups`, `filterAndSortWords`, `parseImportText` |
+| `src/core/models.js` | 纯函数模型（无 DOM 依赖） | `SMART_SCOPE_META`, `normalizeWordEntry`, `splitConciseAndExtraMeanings`, `computeStats`, `sliceIntoGroups`, `selectScopeWords`, `matchesStudyScope`, `matchesFilterMode`, `filterAndSortWords`, `parseImportText` |
 | `src/core/db.js` | `IndexedDB` 唯一权威持久化层 | `BUILTIN_CONTENT_VERSION`, `ensureBuiltinSeeded`, `getWordsByBook`, `updateWordEntry`, `batchUpdateWordStatuses`, `appendWordsToBook`, `createBookWithWords`, `exportFullBackup`, `importFullBackup` |
 | `src/services/audio.js` | 有道英/美真人单词点读 + 离线语音降级 | `playWordAudio`, `stopAudio`, `subscribeAudioState` |
 | `src/services/enricher.js` | 离线词典秒查瘦身 + AI 批量/单词精编 | `lookupInOfflineDict`, `enrichImportedWords`, `enrichSingleWordWithAI` |
-| `src/ui/state.js` | 视图运行态、本地偏好存取与 DOM 基础原语 | `state`, `loadPreferences`, `savePreferences`, `getScopeBaseWords`, `switchBook`, `updateStudyHeaderAndFilterCounts`, `showToast` |
-| `src/ui/home-view.js` | 分组主页（总进度、攻坚/收藏入口、60 词分组卡） | `renderHomeView` |
+| `src/ui/state.js` | 视图运行态、本地偏好存取与 DOM 基础原语 | `state`, `loadPreferences`, `savePreferences`, `getScopeBaseWords`, `formatStudyHeaderSub`, `switchBook`, `updateStudyHeaderAndFilterCounts`, `showToast` |
+| `src/ui/home-view.js` | 分组主页（总进度、四类状态直达入口、60 词分组卡） | `renderHomeView` |
 | `src/ui/study-view.js` | 刷词列表页、遮罩揭晓、点读与单卡折叠退场动画 | `enterStudyScope`, `renderStudyView`, `animateRemoveCardFromList` |
 | `src/ui/quiz-view.js` | 组内纯英文双列点亮自测与批量结算 | `startGroupQuiz`, `renderQuizView`, `finishGroupQuiz` |
 | `src/ui/detail-sheet.js` | 词条分层详情抽屉、在线编辑与单点 AI 精编 | `openDetailSheet` |
@@ -48,7 +48,7 @@ src/ui/app.js (顶层路由与启动)
 
 | 要修改的功能场景 | 只需读取的 JS 模块 | 对应 `styles/main.css` 检索注释锚点 |
 | :--- | :--- | :--- |
-| 分组主页卡片、进度条、攻坚本/收藏夹入口 | `src/ui/home-view.js` | `视图 1：分组主页 (HomeView)` / `60 词分组卡片列表` |
+| 分组主页卡片、进度条、顶部四类状态词集直达入口 | `src/ui/home-view.js`, `src/core/models.js` (`SMART_SCOPE_META`) | `视图 1：分组主页 (HomeView)` / `.stat-cell-btn` / `60 词分组卡片列表` |
 | 刷词卡片排版、中英遮罩、默认待攻克切换条 | `src/ui/study-view.js` | `视图 2：刷词列表页 (StudyView)` / `右侧中文与遮罩` / `组内顶栏快捷操作条` |
 | 标为已掌握/取消收藏时的卡片收起退场动画 | `src/ui/study-view.js` (`animateRemoveCardFromList`) | `.word-card.is-collapsing` |
 | 组内「开始自测」纯英网格点亮与结算规则 | `src/ui/quiz-view.js`, `src/core/db.js` (`batchUpdateWordStatuses`) | `组内纯英点亮自测视图 (GroupQuizView)` |

@@ -2,9 +2,10 @@
 
 import {
   GROUP_SIZE,
+  SMART_SCOPE_META,
   VALID_FILTERS,
   computeStats,
-  sliceIntoGroups
+  selectScopeWords
 } from "../core/models.js";
 import { getWordsByBook } from "../core/db.js";
 
@@ -99,7 +100,7 @@ export const state = {
   view: "home",
   homeScrollTop: 0,
 
-  // 当前刷词上下文：type = 'group' | 'smart-unmastered' | 'smart-starred'
+  // 当前刷词上下文：type = 'group' | 'smart-mastered' | 'smart-unmastered' | 'smart-unmarked' | 'smart-starred'
   studyScope: { type: "group", groupIndex: 1, title: "Group 1" },
   sortMode: "origin",
   filterMode: "todo",
@@ -180,15 +181,17 @@ export function getCurrentBook() {
 }
 
 export function getScopeBaseWords() {
-  if (state.studyScope.type === "smart-unmastered") {
-    return state.bookWords.filter((w) => w.status === "unmastered");
+  return selectScopeWords(state.bookWords, state.studyScope, GROUP_SIZE);
+}
+
+export function formatStudyHeaderSub(scope, stats) {
+  if (scope && SMART_SCOPE_META[scope.type]) {
+    if (scope.type === "smart-starred" && stats.total > 0) {
+      return `共 ${stats.total} 词 · 已掌握 ${stats.mastered} · 待攻克 ${stats.todo}`;
+    }
+    return `当前词书共 ${stats.total} 词`;
   }
-  if (state.studyScope.type === "smart-starred") {
-    return state.bookWords.filter((w) => w.starred);
-  }
-  const groups = sliceIntoGroups(state.bookWords, GROUP_SIZE);
-  const target = groups.find((g) => g.index === state.studyScope.groupIndex) || groups[0];
-  return target ? target.words : [];
+  return `待攻克 ${stats.todo} · 已掌握 ${stats.mastered} · 共 ${stats.total}`;
 }
 
 export function resetStudyTransientMasks() {
@@ -222,15 +225,21 @@ export function updateStudyHeaderAndFilterCounts() {
   const stats = computeStats(scopeWords);
   const sub = document.getElementById("studyHeaderStats");
   if (sub) {
-    sub.textContent = `待攻克 ${stats.todo} · 已掌握 ${stats.mastered} · 共 ${stats.total}`;
+    sub.textContent = formatStudyHeaderSub(state.studyScope, stats);
   }
 
+  const isSmartStudy = state.view === "study" && Boolean(SMART_SCOPE_META[state.studyScope.type]);
+  document.getElementById("filterModeGroup")?.classList.toggle("hidden", isSmartStudy);
+
+  const filterBasisStats = state.view === "home" ? computeStats(state.bookWords) : stats;
+  const activeFilterKey = state.view === "home" ? state.prefs.defaultFilterMode : state.filterMode;
+
   const counts = {
-    todo: stats.todo,
-    unmastered: stats.unmastered,
-    mastered: stats.mastered,
-    all: stats.total,
-    starred: stats.starred
+    todo: filterBasisStats.todo,
+    unmastered: filterBasisStats.unmastered,
+    mastered: filterBasisStats.mastered,
+    all: filterBasisStats.total,
+    starred: filterBasisStats.starred
   };
   const labels = {
     todo: "待攻克",
@@ -243,12 +252,12 @@ export function updateStudyHeaderAndFilterCounts() {
     const key = btn.dataset.filter;
     if (!labels[key]) return;
     btn.innerHTML = `${labels[key]}<span class="opt-count">${counts[key] ?? 0}</span>`;
-    btn.classList.toggle("active", state.filterMode === key);
+    btn.classList.toggle("active", activeFilterKey === key);
   });
   document.querySelectorAll("#studyQuickTabs [data-quick-filter]").forEach((btn) => {
     const key = btn.dataset.quickFilter;
     if (!labels[key]) return;
-    btn.textContent = `${labels[key]} ${counts[key] ?? 0}`;
+    btn.textContent = `${labels[key]} ${stats[key === "all" ? "total" : key] ?? 0}`;
     btn.classList.toggle("active", state.filterMode === key);
   });
   document.querySelectorAll("#sortModeOpts .opt-pill").forEach((btn) => {

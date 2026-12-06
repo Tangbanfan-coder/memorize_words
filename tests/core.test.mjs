@@ -2,10 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   GROUP_SIZE,
+  SMART_SCOPE_META,
   normalizeAudioQuery,
   normalizeWordEntry,
   splitConciseAndExtraMeanings,
   sliceIntoGroups,
+  selectScopeWords,
+  matchesStudyScope,
+  matchesFilterMode,
   filterAndSortWords,
   createShuffledOrderMap,
   parseImportText
@@ -107,6 +111,47 @@ test("filterAndSortWords keeps stable random order across status updates", () =>
   ];
   const todoList = filterAndSortWords(withUnmarked, { filterMode: "todo", sortMode: "origin" });
   assert.deepEqual(todoList.map((w) => w.word), ["zeta", "beta", "gamma"]);
+});
+
+test("HomeView four smart scopes isolate exact word entries and re-marking mastered -> unmastered updates membership", () => {
+  const words = [
+    normalizeWordEntry({ id: "1", word: "abandon", order: 1, status: "mastered", starred: false }),
+    normalizeWordEntry({ id: "2", word: "benefit", order: 2, status: "unmastered", starred: true }),
+    normalizeWordEntry({ id: "3", word: "candid", order: 3, status: "unmarked", starred: false }),
+    normalizeWordEntry({ id: "4", word: "deduce", order: 4, status: "mastered", starred: true })
+  ];
+
+  assert.equal(Object.keys(SMART_SCOPE_META).length, 4);
+  assert.deepEqual(
+    selectScopeWords(words, { type: "smart-mastered" }).map((w) => w.word),
+    ["abandon", "deduce"]
+  );
+  assert.deepEqual(
+    selectScopeWords(words, { type: "smart-unmastered" }).map((w) => w.word),
+    ["benefit"]
+  );
+  assert.deepEqual(
+    selectScopeWords(words, { type: "smart-unmarked" }).map((w) => w.word),
+    ["candid"]
+  );
+  assert.deepEqual(
+    selectScopeWords(words, { type: "smart-starred" }).map((w) => w.word),
+    ["benefit", "deduce"]
+  );
+
+  // 将「已掌握」词改标为「未掌握」后：应立即脱离 smart-mastered 并进入 smart-unmastered
+  words[0].status = "unmastered";
+  assert.equal(matchesStudyScope(words[0], { type: "smart-mastered" }), false);
+  assert.equal(matchesStudyScope(words[0], { type: "smart-unmastered" }), true);
+  assert.equal(matchesFilterMode(words[0], "all"), true);
+  assert.deepEqual(
+    selectScopeWords(words, { type: "smart-mastered" }).map((w) => w.word),
+    ["deduce"]
+  );
+  assert.deepEqual(
+    selectScopeWords(words, { type: "smart-unmastered" }).map((w) => w.word),
+    ["abandon", "benefit"]
+  );
 });
 
 test("splitConciseAndExtraMeanings trims verbose dictionary lines into concise front and detail extra", () => {
