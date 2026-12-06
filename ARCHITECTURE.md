@@ -1,67 +1,107 @@
-# 架构说明 (ARCHITECTURE.md)
+# 架构说明与局部修改导航索引 (ARCHITECTURE.md)
 
 ## 1. 系统定位与技术选型
 
 本项目是面向手机端（PWA）的个人生词记忆应用，托管于纯静态 **GitHub Pages**。
-为确保在任意 GitHub 仓库名子路径（`https://<user>.github.io/<repo>/`）及本地静态服务下均零配置运行，采用 **原生 ES Modules + 相对路径资源引用 + Service Worker 离线缓存** 架构，无构建期路径硬编码依赖。
+采用 **原生 ES Modules + 相对路径资源引用 + Service Worker（应用壳 Network-First + 大词典懒缓存）** 架构，兼容任意 GitHub 仓库子路径与本地静态服务。
 
-## 2. 目录与模块职责边界
+---
 
-- `index.html` / `manifest.webmanifest` / `sw.js` / `.nojekyll`
-  - PWA 应用入口、桌面图标安装清单与离线缓存策略（核心壳与应用词库预缓存，大型离线兜底词典按需懒加载缓存）。
-- `styles/main.css`
-  - 定稿的「清爽原韵」设计系统（含浅色与深色护眼模式令牌）、卡片 `0fr -> 1fr` 展开动画、遮罩模糊消融与底部半屏抽屉样式。
-- `data/`
-  - `initial-words.txt`：用户原始 775 词生词表归档（只读事实源）。
-  - `builtin-words.json`：预精编的初始 775 词完整结构化词库（含英美双音标、多词性释义、熟词僻义标记、记忆提示与双语例句）。
-  - `offline-dict.json`：基于开源 MIT 词典（ECDICT）裁剪的高频离线查词索引，仅在用户触发「自定义导入新词」时按需加载。
-- `src/core/`（纯逻辑与持久化层，无 DOM 依赖，可由 `node --test` 直接测试）
-  - `models.js`：词条数据结构标准化（含正面核心义/僻义与详情延伸义分层、常见词组、派生词族）、60 词固定分组切分（`sliceIntoGroups`）、默认「待攻克（隐藏已掌握）」筛选与稳定排序纯函数、自定义导入文本解析与去重（`parseImportText`）。
-  - `db.js`：唯一权威持久化层（基于 `IndexedDB`），管理词书（`books`）、词条及学习状态（`words`）、整组自测原子批量更新（`batchUpdateWordStatuses`）、内置词库版本无损热升级合并（`BUILTIN_CONTENT_VERSION`，完整保留学习状态、收藏、自定义词及 `userEdited` 手改内容）与备份导入导出。
-- `src/services/`（外部能力适配层）
-  - `audio.js`：有道词典英/美真人语音流点读（仅针对单词/短语发音，自动清洗省略号等符号）+ Web Speech API 离线降级。
-  - `enricher.js`：新词导入双层补全管线——Tier 1 本地离线词典毫秒级查词（含基础词形还原兜底与正面/详情释义自动瘦身拆分）；Tier 2 可选用户自配 OpenAI 兼容接口精编（支持批量导入 `10 词/批` 防截断与详情页单词重编，输出精简核心义、考试常见熟词僻义、延伸释义、常见词组、其余词性形式与双语例句；API Key 仅存用户手机本地 `localStorage`）。
-- `src/ui/`
-  - `app.js`：单页三视图状态机（分组主页 `home` / 刷词列表页 `study` / 组内纯英点亮自测页 `quiz`）与底部抽屉交互绑定（组内默认隐藏已掌握词、一键切回已掌握恢复、分层详细释义与在线编辑、TXT/粘贴导入、AI 接口配置与进度备份）。
+## 2. 目录、模块职责与单向依赖拓扑
 
-## 3. 核心数据契约
+```text
+src/ui/app.js (顶层路由与启动)
+  ├── src/ui/home-view.js   ──┐
+  ├── src/ui/study-view.js  ──┼──► src/ui/detail-sheet.js ──► src/ui/sheets.js
+  ├── src/ui/quiz-view.js   ──┘                                     │
+  └─────────────────────────────────────────────────────────────────┴──► src/ui/state.js
+                                                                              │
+                                                ┌─────────────────────────────┴───────────────────────────┐
+                                                ▼                                                         ▼
+                                    src/core/ (models.js, db.js)                          src/services/ (audio.js, enricher.js)
+```
+
+### 各文件单一职责清单
+
+| 文件路径 | 职责边界 | 核心导出符号 / 锚点 |
+| :--- | :--- | :--- |
+| `index.html` | PWA 页面壳与 5 个底部抽屉静态骨架 | `#appHeader`, `#mainMount`, `#settingsSheet`, `#detailSheet`, `#importSheet`, `#bookSheet`, `#aiConfigSheet` |
+| `sw.js` | 离线缓存与版本升级控制 | `CACHE_NAME`, `PRECACHE_URLS`（新增/重命名 `src/` 模块时必须同步更新） |
+| `styles/main.css` | 浅/深色令牌、三视图与抽屉样式系统 | 见第 3 节 CSS 分区注释锚点表（修改样式时按注释标题检索，勿全文通读） |
+| `src/core/models.js` | 纯函数模型（无 DOM 依赖） | `normalizeWordEntry`, `splitConciseAndExtraMeanings`, `computeStats`, `sliceIntoGroups`, `filterAndSortWords`, `parseImportText` |
+| `src/core/db.js` | `IndexedDB` 唯一权威持久化层 | `BUILTIN_CONTENT_VERSION`, `ensureBuiltinSeeded`, `getWordsByBook`, `updateWordEntry`, `batchUpdateWordStatuses`, `appendWordsToBook`, `createBookWithWords`, `exportFullBackup`, `importFullBackup` |
+| `src/services/audio.js` | 有道英/美真人单词点读 + 离线语音降级 | `playWordAudio`, `stopAudio`, `subscribeAudioState` |
+| `src/services/enricher.js` | 离线词典秒查瘦身 + AI 批量/单词精编 | `lookupInOfflineDict`, `enrichImportedWords`, `enrichSingleWordWithAI` |
+| `src/ui/state.js` | 视图运行态、本地偏好存取与 DOM 基础原语 | `state`, `loadPreferences`, `savePreferences`, `getScopeBaseWords`, `switchBook`, `updateStudyHeaderAndFilterCounts`, `showToast` |
+| `src/ui/home-view.js` | 分组主页（总进度、攻坚/收藏入口、60 词分组卡） | `renderHomeView` |
+| `src/ui/study-view.js` | 刷词列表页、遮罩揭晓、点读与单卡折叠退场动画 | `enterStudyScope`, `renderStudyView`, `animateRemoveCardFromList` |
+| `src/ui/quiz-view.js` | 组内纯英文双列点亮自测与批量结算 | `startGroupQuiz`, `renderQuizView`, `finishGroupQuiz` |
+| `src/ui/detail-sheet.js` | 词条分层详情抽屉、在线编辑与单点 AI 精编 | `openDetailSheet` |
+| `src/ui/sheets.js` | 设置、词书管理、TXT/粘贴导入、AI 配置与备份抽屉 | `openSettingsSheet`, `openBookSheet`, `openImportSheet`, `openAiConfigSheet`, `bindGlobalSheetEvents` |
+| `src/ui/app.js` | 顶栏导航渲染、三视图分发与 SW 热更新接管 | `renderApp`（内部含 `renderHeader`, `initApp`） |
+| `data/builtin-words.json` | 预精编的初始 775 词结构化词库（大文件，禁全文读取） | 仅通过 `node` 脚本按字段抽检或校验 |
+| `data/offline-dict.json` | 20,998 词离线兜底词典（大文件，禁全文读取） | 仅在用户点击导入时懒加载缓存 |
+
+---
+
+## 3. 常见需求 -> 局部定位速查表（免全文通读）
+
+| 要修改的功能场景 | 只需读取的 JS 模块 | 对应 `styles/main.css` 检索注释锚点 |
+| :--- | :--- | :--- |
+| 分组主页卡片、进度条、攻坚本/收藏夹入口 | `src/ui/home-view.js` | `视图 1：分组主页 (HomeView)` / `60 词分组卡片列表` |
+| 刷词卡片排版、中英遮罩、默认待攻克切换条 | `src/ui/study-view.js` | `视图 2：刷词列表页 (StudyView)` / `右侧中文与遮罩` / `组内顶栏快捷操作条` |
+| 标为已掌握/取消收藏时的卡片收起退场动画 | `src/ui/study-view.js` (`animateRemoveCardFromList`) | `.word-card.is-collapsing` |
+| 组内「开始自测」纯英网格点亮与结算规则 | `src/ui/quiz-view.js`, `src/core/db.js` (`batchUpdateWordStatuses`) | `组内纯英点亮自测视图 (GroupQuizView)` |
+| 详细释义抽屉（延伸义/常见词组/派生词/例句/编辑） | `src/ui/detail-sheet.js` | `详细释义卡片内容` / `详情抽屉扩展模块样式` |
+| 自定义生词 TXT/粘贴导入与 AI Prompt 调整 | `src/ui/sheets.js`, `src/services/enricher.js`, `src/core/models.js` | `底部半屏抽屉系统` / `表单输入与按钮` |
+| 浅色/深色护眼配色令牌 | `src/ui/state.js` (`applyThemeAndDisplayPrefs`) | `[data-color-mode="light"]` / `[data-color-mode="dark"]` |
+| 离线缓存策略与发版热更新 | `sw.js`, `src/ui/app.js` (`initApp`) | — |
+
+### 跨模块改动联动检查表
+
+1. **新增 / 删除 / 重命名任何 `src/` 或静态资源文件**：必须同步更新 `sw.js` 中的 `PRECACHE_URLS` 并递增 `CACHE_NAME` 版本号（`tests/pwa-integration.test.mjs` 会自动拦截漏配）。
+2. **调整 `WordEntry` 字段契约**：统一在 `src/core/models.js` 的 `normalizeWordEntry` 收口默认值与归一化，禁止在各 UI 文件散落空值兜底分支。
+3. **修改内置词库 `data/builtin-words.json` 内容**：需递增 `src/core/db.js` 中的 `BUILTIN_CONTENT_VERSION`，以触发老用户本地 `IndexedDB` 无损热合并。
+
+---
+
+## 4. 核心数据契约与系统不变量
 
 ### 词条对象 (`WordEntry`)
 
 ```json
 {
-  "id": "builtin-default:162",
+  "id": "builtin-default:18",
   "bookId": "builtin-default",
-  "order": 162,
-  "word": "account",
-  "uk": "əˈkaʊnt",
-  "us": "əˈkaʊnt",
-  "audioQuery": "account",
+  "order": 18,
+  "word": "anticipate",
+  "uk": "æn'tɪsɪpeɪt",
+  "us": "æn'tɪsə'pet",
+  "audioQuery": "anticipate",
   "status": "unmarked",
   "starred": false,
   "userEdited": false,
   "meanings": [
-    { "pos": "n.", "text": "账户；账目；描述", "uncommon": false },
-    { "pos": "v./n.", "text": "解释，说明；重要性", "uncommon": true }
+    { "pos": "v.", "text": "预料，预期；期盼；先于…行动", "uncommon": false }
   ],
   "extraMeanings": [
-    { "pos": "n.", "text": "报道，叙述；理由，根据" }
+    { "pos": "vt.", "text": "预支，提前使用" }
   ],
   "derivatives": [
-    { "word": "accountable", "pos": "adj.", "cn": "负有责任的；可解释的" },
-    { "word": "accountability", "pos": "n.", "cn": "责任制；有责性" }
+    { "word": "anticipation", "pos": "n.", "cn": "预期，预料；期盼" },
+    { "word": "anticipatory", "pos": "adj.", "cn": "预期的，预先的" }
   ],
   "phrases": [
-    { "phrase": "account for", "cn": "占（一定比例）；解释，说明（原因）" },
-    { "phrase": "take ... into account", "cn": "把…考虑在内" }
+    { "phrase": "anticipate doing sth.", "cn": "预期/期盼做某事" },
+    { "phrase": "in anticipation of", "cn": "预料到…；期待着…" }
   ],
-  "note": "阅读高频搭配 account for 兼具「占比」与「解释原因」双重核心义。",
+  "note": "词根 anti-（前）+ cip（拿）→ 提前把握 → 预料。",
   "examples": [
-    { "en": "Renewables now account for over a third of power output.", "cn": "可再生能源目前占发电量的三分之一以上。" }
+    { "en": "Carrie anticipated the arrival of her baby.", "cn": "凯莉满怀期盼地等待宝宝的降生。" }
   ]
 }
 ```
 
-- **正反信息分层不变量**：正面卡片遮罩区仅渲染精炼 `meanings`（1 秒核对核心义与高频僻义）；延伸补充义 `extraMeanings`、常见词组 `phrases`、其余词性形式 `derivatives` 与双语例句 `examples` 仅在详情抽屉渲染，避免正面视觉过载与双重释义同步冲突。
-- `status` 枚举：`"unmarked"`（未标记/灰条）| `"unmastered"`（未掌握/红条）| `"mastered"`（已掌握/绿条）。
-- 分组不变量：同一 `bookId` 下按 `order` 升序每 **60 词** 切分为一组（`Group 1..N`），不在词条上冗余存储组号；组内默认采用 `"todo"` 视图过滤隐藏 `"mastered"` 词条，物理分组边界恒定不变。
+- **正反信息分层不变量**：正面卡片遮罩区仅渲染精炼 `meanings`（1 秒核对核心义与高频僻义）；`extraMeanings`、`phrases`、`derivatives` 与 `examples` 仅在 `src/ui/detail-sheet.js` 渲染。
+- **分组与过滤不变量**：同一 `bookId` 下按 `order` 升序每 **60 词** 派生切分为一组，词条不冗余存储组号；组内默认采用 `"todo"` 视图过滤隐藏 `"mastered"` 词条，物理分组边界恒定不变。
+- **UI 依赖方向不变量**：`src/ui/` 内部必须保持单向无环依赖（`state.js` 为底层叶节点，不得反向 import 任何视图或抽屉模块）。

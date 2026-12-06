@@ -1,6 +1,6 @@
 // Service Worker：预缓存核心应用壳与初始词库，懒加载缓存离线兜底大词典，音频与 AI 接口走网络直连
 
-const CACHE_NAME = "memorize-words-shell-v4";
+const CACHE_NAME = "memorize-words-shell-v5";
 const PRECACHE_URLS = [
   "./",
   "./index.html",
@@ -8,6 +8,12 @@ const PRECACHE_URLS = [
   "./styles/main.css",
   "./assets/icon.svg",
   "./src/ui/app.js",
+  "./src/ui/state.js",
+  "./src/ui/home-view.js",
+  "./src/ui/study-view.js",
+  "./src/ui/quiz-view.js",
+  "./src/ui/detail-sheet.js",
+  "./src/ui/sheets.js",
   "./src/core/models.js",
   "./src/core/db.js",
   "./src/services/audio.js",

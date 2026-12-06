@@ -120,6 +120,56 @@ test("PWA shell, Service Worker precache paths, and GitHub Pages subpath compati
     }
   }
 
+  // 自动护栏：确保 src/ 下所有 .js 模块均已纳入 sw.js PRECACHE_URLS 且无循环依赖
+  const collectJsFiles = (dir) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...collectJsFiles(full));
+      else if (ent.isFile() && ent.name.endsWith(".js")) out.push(full);
+    }
+    return out;
+  };
+
+  const precacheSet = new Set(urls);
+  const srcFiles = collectJsFiles(path.join(ROOT, "src"));
+  const graph = new Map();
+
+  for (const absFile of srcFiles) {
+    const relPosix = "./" + path.relative(ROOT, absFile).replace(/\\/g, "/");
+    assert.ok(
+      precacheSet.has(relPosix),
+      `Module ${relPosix} is missing from sw.js PRECACHE_URLS`
+    );
+
+    const code = fs.readFileSync(absFile, "utf8");
+    const deps = [];
+    for (const m of code.matchAll(/from\s+["'](\.[^"']+)["']/g)) {
+      const depAbs = path.resolve(path.dirname(absFile), m[1]);
+      deps.push("./" + path.relative(ROOT, depAbs).replace(/\\/g, "/"));
+    }
+    graph.set(relPosix, deps);
+  }
+
+  // DFS 检测模块依赖图是否存在环（防循环 import）
+  const visiting = new Set();
+  const visited = new Set();
+  const checkCycle = (node, trail = []) => {
+    if (visiting.has(node)) {
+      assert.fail(`Circular dependency detected: ${[...trail, node].join(" -> ")}`);
+    }
+    if (visited.has(node)) return;
+    visiting.add(node);
+    for (const dep of graph.get(node) || []) {
+      checkCycle(dep, [...trail, node]);
+    }
+    visiting.delete(node);
+    visited.add(node);
+  };
+  for (const node of graph.keys()) {
+    checkCycle(node);
+  }
+
   assert.ok(fs.existsSync(path.join(ROOT, ".nojekyll")));
   assert.ok(fs.existsSync(path.join(ROOT, ".github/workflows/deploy-pages.yml")));
 });
